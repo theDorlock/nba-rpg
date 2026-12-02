@@ -1,0 +1,106 @@
+import type { BroadcastMode, CoachMatchSnapshot } from '@nba-rpg/sim-core';
+import { BarChart3, Pause, PenTool, Play } from 'lucide-react';
+
+interface ScoreboardBarProps {
+  snapshot: CoachMatchSnapshot;
+  speed: 1 | 2 | 4;
+  paused: boolean;
+  showTrails: boolean;
+  onCycleSpeed: () => void;
+  onCycleBroadcastMode: () => void;
+  onToggleTrails: () => void;
+  onTogglePause: () => void;
+  onOpenBoxScore: () => void;
+}
+
+const MODE_LABELS: Record<BroadcastMode, string> = {
+  full: 'Tam',
+  extended: 'Geniş',
+  key: 'Kilit',
+};
+
+export function ScoreboardBar({
+  snapshot,
+  speed,
+  paused,
+  showTrails,
+  onCycleSpeed,
+  onCycleBroadcastMode,
+  onToggleTrails,
+  onTogglePause,
+  onOpenBoxScore,
+}: ScoreboardBarProps) {
+  const qLabel = snapshot.quarter <= 4 ? `Q${snapshot.quarter}` : `OT${snapshot.quarter - 4}`;
+
+  return (
+    <header className="scoreboard">
+      <div className="sb-teams">
+        <div className="sb-team">
+          <span className="sb-swatch" style={{ background: snapshot.homeTeam.primaryColor }} />
+          <span className={`sb-abbrev ${snapshot.userSide === 'home' ? 'user-team' : ''}`}>
+            {snapshot.homeTeam.abbrev}
+          </span>
+          <span className="sb-score">{snapshot.homeScore}</span>
+        </div>
+
+        <span className="sb-sep">-</span>
+
+        <div className="sb-team">
+          <span className="sb-score">{snapshot.awayScore}</span>
+          <span className={`sb-abbrev ${snapshot.userSide === 'away' ? 'user-team' : ''}`}>
+            {snapshot.awayTeam.abbrev}
+          </span>
+          <span className="sb-swatch" style={{ background: snapshot.awayTeam.primaryColor }} />
+        </div>
+      </div>
+
+      <div className="sb-clock-box">
+        <span className="sb-quarter">
+          {snapshot.status === 'finished'
+            ? 'SON'
+            : `${qLabel} • :${snapshot.shotClockSec < 10 ? '0' : ''}${snapshot.shotClockSec}`}
+        </span>
+        <span className="sb-time">{snapshot.clockStr}</span>
+      </div>
+
+      <div className="sb-actions">
+        <button
+          type="button"
+          className={`icon-btn ${showTrails ? 'active-gold' : ''}`}
+          onClick={onToggleTrails}
+          title="Set Çizgilerini (〰/──➤) Aç/Kapa"
+        >
+          <PenTool size={12} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${snapshot.broadcastMode !== 'full' ? 'active-sky' : ''}`}
+          onClick={onCycleBroadcastMode}
+          title="Yayın Modu: Tam Maç / Geniş Özet / Kilit Anlar"
+        >
+          {MODE_LABELS[snapshot.broadcastMode]}
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${speed > 1 ? 'active' : ''}`}
+          onClick={onCycleSpeed}
+          title="Maç Hızı"
+        >
+          {speed}x
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onTogglePause}
+          disabled={snapshot.status !== 'live'}
+          title={paused ? 'Devam Et' : 'Duraklat'}
+        >
+          {paused ? <Play size={13} /> : <Pause size={13} />}
+        </button>
+        <button type="button" className="icon-btn" onClick={onOpenBoxScore} title="Tam İstatistik Tablosu">
+          <BarChart3 size={14} />
+        </button>
+      </div>
+    </header>
+  );
+}

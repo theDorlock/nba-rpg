@@ -1,0 +1,18 @@
+{
+  "name": "NBA-RPG — Kariyer & Menajerlik Simülasyonu",
+  "short_name": "NBA-RPG",
+  "description": "Gerçek NBA kadroları ve 2D canlı saha ile sıfır maliyetli mobil basketbol kariyer ve menajerlik simülasyonu.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e13",
+  "theme_color": "#0b0e13",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

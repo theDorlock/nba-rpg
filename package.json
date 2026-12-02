@@ -1,0 +1,14 @@
+{
+  "name": "nba-rpg",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@nba-rpg/pwa",
+    "build": "npm run build --workspace=@nba-rpg/pwa",
+    "typecheck": "npm run typecheck --workspace=@nba-rpg/sim-core && npm run typecheck --workspace=@nba-rpg/pwa",
+    "data:build": "python3 scripts/build-nba-data.py"
+  }
+}
