@@ -8,6 +8,7 @@ interface CoachLobbyScreenProps {
   onStartMatch: (config: CoachMatchConfig) => void;
   onOpenPlaybook: () => void;
   onInspectPlayer: (player: Player, teamName: string) => void;
+  onBackToStart?: () => void;
 }
 
 /** Hybrid Portrait + Landscape Franchise & Matchup Lobby for NBA-RPG (FM / MyCoach Edition) */
@@ -17,6 +18,7 @@ export function CoachLobbyScreen({
   onStartMatch,
   onOpenPlaybook,
   onInspectPlayer,
+  onBackToStart,
 }: CoachLobbyScreenProps) {
   const [userTeamId, setUserTeamId] = useState('LAL');
   const [oppTeamId, setOppTeamId] = useState('BOS');
@@ -113,7 +115,14 @@ export function CoachLobbyScreen({
             <p className="brand-sub">MyCoach & GM • Yatay FM Maç Merkezi + 32 NBA Seti</p>
           </div>
         </div>
-        <span className="season-tag">{db.meta.season} NBA</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {onBackToStart && (
+            <button type="button" className="modal-close-btn" onClick={onBackToStart}>
+              ← Franchise Merkezi
+            </button>
+          )}
+          <span className="season-tag">{db.meta.season} NBA</span>
+        </div>
       </header>
 
       <div className="lobby-grid">

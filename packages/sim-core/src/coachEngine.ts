@@ -257,23 +257,41 @@ export class CoachMatchEngine {
     }
 
     const userRoster = config.userSide === 'home' ? this.homeRoster : this.awayRoster;
+    const initTac = config.initialTactics;
     this.userTactics = {
-      offenseSystem: 'pnr_heavy',
-      pace: 'balanced',
-      primaryOptionId: userRoster[0]?.id ?? null,
-      secondaryOptionId: userRoster[1]?.id ?? null,
-      defenseScheme: 'man',
-      reboundFocus: 'balanced',
-      intentionalFoul: false,
-      foulUpThree: false,
+      offenseSystem: initTac?.offenseSystem ?? 'pnr_heavy',
+      pace: initTac?.pace ?? 'balanced',
+      primaryOptionId:
+        initTac?.primaryOptionId && userRoster.some((p) => p.id === initTac.primaryOptionId)
+          ? initTac.primaryOptionId
+          : (userRoster[0]?.id ?? null),
+      secondaryOptionId:
+        initTac?.secondaryOptionId && userRoster.some((p) => p.id === initTac.secondaryOptionId)
+          ? initTac.secondaryOptionId
+          : (userRoster[1]?.id ?? null),
+      defenseScheme: initTac?.defenseScheme ?? 'man',
+      reboundFocus: initTac?.reboundFocus ?? 'balanced',
+      intentionalFoul: initTac?.intentionalFoul ?? false,
+      foulUpThree: initTac?.foulUpThree ?? false,
       doubleTeamTargetId: null,
       stopperDefenderId: null,
       stopperTargetId: null,
-      autoSubs: true,
+      autoSubs: initTac?.autoSubs ?? true,
     };
 
-    this.homeOnCourt = this.pickBestLineup('home', true);
-    this.awayOnCourt = this.pickBestLineup('away', true);
+    const resolveOpeningLineup = (side: TeamSide, starterIds?: string[]): Player[] => {
+      if (starterIds && starterIds.length === 5) {
+        const roster = side === 'home' ? this.homeRoster : this.awayRoster;
+        const found = starterIds
+          .map((id) => roster.find((p) => p.id === id))
+          .filter((p): p is Player => p !== undefined);
+        if (found.length === 5) return sortLineupSlots(found);
+      }
+      return this.pickBestLineup(side, true);
+    };
+
+    this.homeOnCourt = resolveOpeningLineup('home', config.homeStarterIds);
+    this.awayOnCourt = resolveOpeningLineup('away', config.awayStarterIds);
     this.syncOnCourtFlags();
     this.offenseSide = this.rng.chance(0.5) ? 'home' : 'away';
 

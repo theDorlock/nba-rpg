@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@nba-rpg/sim-core": "0.1.0",
+    "dexie": "^4.4.7",
     "lucide-react": "^0.511.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

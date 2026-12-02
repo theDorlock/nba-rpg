@@ -8,6 +8,8 @@ interface BoxScoreModalProps {
   onSimToEnd: () => void;
   onNewMatch: () => void;
   onInspectPlayer: (playerId: string) => void;
+  finishLabel?: string;
+  exitLabel?: string;
 }
 
 function pct(m: number, a: number): string {
@@ -72,6 +74,8 @@ export function BoxScoreModal({
   onSimToEnd,
   onNewMatch,
   onInspectPlayer,
+  finishLabel,
+  exitLabel,
 }: BoxScoreModalProps) {
   const [section, setSection] = useState<'box' | 'ppp' | 'report'>('box');
   const [teamTab, setTeamTab] = useState<TeamSide>(snapshot.userSide);
@@ -270,12 +274,12 @@ export function BoxScoreModal({
                 Maçı Hızlı Bitir
               </button>
               <button type="button" className="modal-close-btn" onClick={onNewMatch}>
-                Lobiye Dön
+                {exitLabel ?? 'Lobiye Dön'}
               </button>
             </>
           ) : (
             <button type="button" className="cta-primary" style={{ gridColumn: '1 / -1' }} onClick={onNewMatch}>
-              Yeni Maç Kur
+              {finishLabel ?? 'Yeni Maç Kur'}
             </button>
           )}
         </div>

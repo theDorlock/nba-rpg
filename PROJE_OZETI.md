@@ -21,11 +21,14 @@ Bu dosya, projenin oyun tasarımcısı ile alınmış tüm kararlarını ve yol 
 - **32 gerçek NBA hücum seti** (4 kategori × 8 set: *PnR & Ball-Screen, Şutör & Hareketli, Alan Kırıcı & Sistem, ATO & Son Top*), çoklu eşzamanlı perde (`screenerSlots`) ve canlı rakip savunmasını kıran set bonusu (`⚡ Rakibi Kıran`).
 - **4 Koçluk Paketi:** Synergy Set Verimliliği (`PPP`), Ribaund/Geçiş dengesi + Son Dakika Faul kuralları (*Kasıtlı Faul*, *3 Öndeyken Faul*), Maç Önü Yardımcı Koç Scouting Brifingi, Tek Tıkla WhatsApp Koç Raporu kopyalama.
 
-## Sıradaki Onay Bekleyen Aşama — Kilometre Taşı 2 (82 Maçlık Yaşayan NBA GM Sandbox)
-- 30 takımdan birini seçerek kalıcı Franchise Kariyer kaydı (`IndexedDB / Dexie`).
-- 82 maçlık gerçekçi NBA fikstürü + Play-In + Best-of-7 Playoff + Hızlı Simüle / Canlı 2D Maç geçişi.
-- Maaş Tavanı (Salary Cap / Luxury Tax), 7 yıllık draft haklı Takas Makinesi ve AI GM değerlemesi.
-- Sezon arası: NBA Draft (120 gerçek aday), Free Agency, Oyuncu Gelişimi/Yaşlanma, Antrenman, 4 kademeli gerçekçi Sakatlık sistemi ve Soyunma Odası Morali.
+## Tamamlanan Faz 2 — Kilometre Taşı 2 (82 Maçlık Yaşayan NBA GM Sandbox)
+- **Kalıcı Franchise Kariyeri (`IndexedDB / Dexie`):** 30 NBA takımından birini seçerek çoklu kariyer kaydı, otomatik kayıt ve `.json` yedekleme/içe aktarma (ek olarak 1 tıkla Hızlı Dostluk Maçı modu korunmuştur).
+- **82 Maçlık NBA Takvimi + Postseason:** Her takım için tam 82 maçlık (41 Ev / 41 Deplasman) dengeli fikstür, Doğu/Batı Play-In Turnuvası ve 2-2-1-1-1 formatlı Best-of-7 NBA Playoff Ağacı.
+- **Hızlı Simülasyon & Canlı 2D Maç Geçişi:** Kalibre edilmiş lig geneli hızlı simülatör (gerçekçi ~112 sayı, %46 FG, %36.7 3L ortalamaları) + dilediğin herhangi bir maçta tam 2D FM Koç Maç Merkezine geçiş ve maç sonucunun/istatistiklerin anında lige işlenmesi.
+- **Puan Durumu, Lig Liderleri & Kalibrasyon Özeti:** Doğu/Batı puan durumu, ilk 20 lig liderleri (Sayı, Ribaund, Asist, TÇ, Blok, MVP Yarışı) ve anlık Lig Simülasyon Kalibrasyon Özeti.
+- **Maaş Tavanı, 7 Yıllık Draft Haklı Takas Makinesi & AI GM:** 2026–27 CBA Salary Cap (\$154.6M), Luxury Tax (\$187.9M), 1./2. Apron denetimi, 7 yıllık 1./2. tur draft hakları, AI GM değerlemesi ve Takas Bloğu AI teklif bulucu.
+- **Kadro, Antrenman, Sakatlık & Soyunma Odası:** İlk 5 seçimi, 6 haftalık antrenman programı, 4 kademeli gerçekçi sakatlık sistemi (Günübirlik → Sezon Kapatan) ve Soyunma Odası Kimya/Moral takibi.
+- **Sezon Arası Merkezi:** Sezon Ödülleri (MVP, Finaller MVP, DPOY, ROY, 6MOY, MIP), Oyuncu Gelişimi/Yaşlanma/Emeklilik raporu, Lotarya + 2 Turlu NBA Draft Odası (120 gerçek aday + sonraki yıllar için jenerasyon) ve Bird Hakları / MLE / Vet Min destekli Free Agency pazarı.
 
 ## Gelecek Fazlar
 - **Faz 3:** Arkadaş grubuyla \$0 Asenkron Online Lig (Cloudflare Workers + Durable Objects, Hibrit Hazır + Oto-İlerleme Zamanlayıcı).

@@ -418,6 +418,9 @@ export interface CoachMatchConfig {
   awayRoster: Player[];
   userSide: TeamSide;
   customPlaybook?: CustomPlay[];
+  initialTactics?: Partial<CoachTactics>;
+  homeStarterIds?: string[];
+  awayStarterIds?: string[];
 }
 
 export interface CoachMatchSnapshot {
