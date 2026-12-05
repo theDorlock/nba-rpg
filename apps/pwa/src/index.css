@@ -2939,3 +2939,378 @@ body,
   background: rgba(15, 23, 42, 0.72);
   white-space: nowrap;
 }
+
+/* ============================================================================
+   UI CİLA — NBA BROADCAST × FM EDITION POLISH LAYER
+   ============================================================================ */
+
+/* 1. Sleek Custom Dark Scrollbars Everywhere */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(104, 119, 143, 0.42) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(104, 119, 143, 0.36);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(154, 167, 188, 0.56);
+}
+
+/* 2. Tabular Numerals for Zero-Jitter Scores, Clocks & Box Scores */
+.mono,
+.sb-score,
+.sb-time,
+.sb-quarter,
+.mini-stat-val,
+.ovr-badge,
+.fr-leader-val,
+.fr-result-badge,
+.fr-series-team strong,
+.fr-table td.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3. Atmospheric Arena Depth (Subtle Overhead Broadcast Lighting, No Grid Clutter) */
+.fm-app-shell,
+.fr-hub-shell {
+  background:
+    radial-gradient(1100px 420px at 50% -120px, rgba(249, 115, 22, 0.085), transparent 68%),
+    radial-gradient(800px 360px at 88% 100%, rgba(56, 189, 248, 0.045), transparent 70%),
+    var(--bg-arena);
+}
+
+/* 4. Layered Surface Elevation & Hairline Specular Sheen */
+.section-card {
+  background: linear-gradient(180deg, #141a26 0%, #101520 100%);
+  border: 1px solid rgba(52, 67, 92, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.045),
+    0 6px 20px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.fr-hero-card {
+  background:
+    radial-gradient(520px 200px at 100% 0%, rgba(249, 115, 22, 0.08), transparent 70%),
+    linear-gradient(155deg, #171f30 0%, #111622 100%);
+  border-color: rgba(71, 90, 122, 0.65);
+}
+
+/* 5. Dynamic Franchise Team-Color Top Bar & Jersey Pills */
+.fr-top-bar {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--team-accent, #f97316) 20%, var(--bg-panel)) 0%,
+    #131926 42%,
+    #0f141f 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 4px 18px rgba(0, 0, 0, 0.32);
+}
+
+.fr-team-pill {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.fr-team-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, transparent 52%, rgba(0, 0, 0, 0.22) 100%);
+  pointer-events: none;
+}
+
+.fr-nav-strip {
+  background: rgba(11, 15, 23, 0.92);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.fr-nav-tab {
+  position: relative;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+
+.fr-nav-tab:hover:not(.active) {
+  background: var(--bg-elevated);
+  transform: translateY(-1px);
+}
+
+.fr-nav-tab.active {
+  background: linear-gradient(180deg, rgba(249, 115, 22, 0.22) 0%, rgba(249, 115, 22, 0.1) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Smooth Tab Content Entrance */
+@keyframes frTabFade {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fr-tab-panel {
+  animation: frTabFade 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* 6. Dual-Team Broadcast Matchup Banner & Start Preview Wash */
+.fr-matchup-banner {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--home-c, #f97316) 15%, var(--bg-arena)) 0%,
+    rgba(11, 14, 19, 0.96) 50%,
+    color-mix(in srgb, var(--away-c, #38bdf8) 15%, var(--bg-arena)) 100%
+  );
+  border-color: rgba(52, 67, 92, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.fr-selected-preview {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--preview-accent, #f97316) 11%, var(--bg-elevated)) 0%,
+    var(--bg-elevated) 44%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 8px 22px rgba(0, 0, 0, 0.25);
+}
+
+.fr-search-input {
+  width: 240px;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: rgba(11, 14, 19, 0.85);
+}
+
+.fr-input:focus {
+  outline: none;
+  border-color: var(--accent-orange);
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.2);
+}
+
+/* 7. Tactile Buttons, Chips, Cards & Accessible Focus Rings */
+.cta-primary {
+  background: linear-gradient(180deg, #fb923c 0%, #ea580c 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 3px 12px rgba(234, 88, 12, 0.32);
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.14s ease, box-shadow 0.14s ease;
+}
+
+.cta-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 6px 16px rgba(234, 88, 12, 0.4);
+}
+
+.cta-primary:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(0.98);
+}
+
+.cta-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+  filter: saturate(0.4);
+}
+
+.cta-secondary,
+.fr-sim-chip,
+.fr-pill-btn,
+.fr-icon-btn,
+.fr-pick-chip {
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.cta-secondary:hover:not(:disabled),
+.fr-sim-chip:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: #212b3e;
+}
+
+.cta-secondary:active:not(:disabled),
+.fr-sim-chip:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.fr-pill-btn:hover:not(.active),
+.fr-pick-chip:hover:not(.active) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-control);
+}
+
+.fr-team-tile,
+.fr-leader-card,
+.fr-training-card,
+.fr-save-card,
+.fr-trade-row {
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.14s ease, box-shadow 0.15s ease;
+}
+
+.fr-team-tile:hover,
+.fr-leader-card:hover,
+.fr-training-card:hover,
+.fr-save-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.24);
+}
+
+.fr-trade-row:hover:not(.selected) {
+  background: var(--bg-control);
+  border-color: var(--border-subtle);
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent-sky);
+  outline-offset: 2px;
+}
+
+/* 8. Sticky Box-Score / Roster Tables & Crisp Row Hover */
+.fr-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #121825;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.fr-table tbody tr {
+  transition: background 0.12s ease;
+}
+
+.fr-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.036);
+}
+
+.fr-table tbody tr.fr-row-me:hover {
+  background: rgba(249, 115, 22, 0.15);
+}
+
+.ovr-badge {
+  border: 1px solid rgba(249, 115, 22, 0.32);
+}
+
+/* 9. Club Owner Confidence Bar with 20% Firing Danger Threshold */
+.fr-owner-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fr-owner-track {
+  position: relative;
+  height: 9px;
+}
+
+.fr-owner-fire-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 20%;
+  width: 2px;
+  background: var(--accent-red);
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.8);
+}
+
+/* 10. Broadcast Scoreboard HUD Polish (Live Possession Dot & Bonus Tag) */
+.scoreboard {
+  background: linear-gradient(180deg, #161d2b 0%, #101521 100%);
+  border-bottom: 1px solid rgba(52, 67, 92, 0.72);
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.35);
+}
+
+.sb-team.has-ball .sb-abbrev {
+  color: #ffffff;
+}
+
+@keyframes possPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.84);
+  }
+}
+
+.sb-poss-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent-orange);
+  box-shadow: 0 0 8px rgba(249, 115, 22, 0.85);
+  display: inline-block;
+  flex-shrink: 0;
+  animation: possPulse 1.5s ease-in-out infinite;
+}
+
+.sb-bonus-tag {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--accent-gold);
+  background: rgba(250, 204, 21, 0.16);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+/* 11. Modal Polish */
+.modal-backdrop {
+  backdrop-filter: blur(5px);
+}
+
+.modal-card {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+/* 12. Responsive Compact Polish */
+@media (max-width: 600px) {
+  .fr-top-bar {
+    padding: 8px 10px;
+  }
+  .fr-top-title strong {
+    font-size: 17px;
+  }
+  .fr-hub-scroll {
+    padding: 10px 10px 26px;
+  }
+  .fr-search-input {
+    width: 100%;
+  }
+}
+

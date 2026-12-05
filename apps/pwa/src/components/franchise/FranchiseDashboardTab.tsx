@@ -134,7 +134,15 @@ export function FranchiseDashboardTab({
               </span>
             </div>
 
-            <div className="fr-matchup-banner">
+            <div
+              className="fr-matchup-banner"
+              style={
+                {
+                  '--home-c': userTeam.primaryColor,
+                  '--away-c': oppTeam.primaryColor,
+                } as React.CSSProperties
+              }
+            >
               <div className="fr-matchup-side">
                 <span className="fr-team-pill lg" style={{ background: userTeam.primaryColor }}>
                   {userTeam.abbrev}
@@ -519,8 +527,15 @@ export function FranchiseDashboardTab({
                 </strong>
               </div>
 
-              <div className="fr-cap-bar-track" style={{ height: 7 }}>
-                <div className="fr-cap-bar-fill" style={{ width: `${owner.confidence}%`, background: confColor }} />
+              <div className="fr-owner-meter-wrap" title="Yönetim Güveni %20 ve altına düşerse sezon sonunda görevden alınırsın!">
+                <div className="fr-cap-bar-track fr-owner-track">
+                  <div className="fr-cap-bar-fill" style={{ width: `${owner.confidence}%`, background: confColor }} />
+                  <div className="fr-owner-fire-line" />
+                </div>
+                <div className="fr-gm-meter-labels">
+                  <span style={{ color: owner.confidence <= 25 ? '#fca5a5' : undefined }}>🚨 %20 Kovulma Sınırı</span>
+                  <span>%100 Tam Güven</span>
+                </div>
               </div>
 
               {owner.lastSeasonGrade && (

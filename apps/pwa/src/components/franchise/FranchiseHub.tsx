@@ -121,7 +121,10 @@ export function FranchiseHub(props: FranchiseHubProps) {
   const boxAwayTeam = boxGame ? state.teams.find((t) => t.id === boxGame.awayTeamId) : null;
 
   return (
-    <div className="fr-hub-shell">
+    <div
+      className="fr-hub-shell"
+      style={{ '--team-accent': userTeam.primaryColor } as React.CSSProperties}
+    >
       {/* Persistent Top Franchise Header */}
       <header className="fr-top-bar" style={{ borderBottomColor: userTeam.primaryColor }}>
         <div className="fr-top-left">
@@ -193,6 +196,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
 
       {/* Scrollable Main Content */}
       <main className="fr-hub-scroll">
+        <div key={tab} className="fr-tab-panel">
         {tab === 'dashboard' && (
           <FranchiseDashboardTab
             state={state}
@@ -265,6 +269,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
             onInspectPlayer={props.onInspectPlayer}
           />
         )}
+        </div>
       </main>
 
       {/* Completed Game Box Score Inspector Modal */}

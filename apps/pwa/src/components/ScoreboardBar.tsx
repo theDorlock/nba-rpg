@@ -38,27 +38,25 @@ export function ScoreboardBar({
   return (
     <header className="scoreboard">
       <div className="sb-teams">
-        <div className="sb-team">
+        <div className={`sb-team ${snapshot.offenseSide === 'home' ? 'has-ball' : ''}`}>
           <span className="sb-swatch" style={{ background: snapshot.homeTeam.primaryColor }} />
           <span className={`sb-abbrev ${snapshot.userSide === 'home' ? 'user-team' : ''}`}>
             {snapshot.homeTeam.abbrev}
           </span>
-          {homeInBonus && (
-            <span style={{ fontSize: 8.5, fontWeight: 800, color: '#facc15', background: 'rgba(250,204,21,0.16)', padding: '1px 4px', borderRadius: 4 }}>
-              BONUS
-            </span>
+          {snapshot.offenseSide === 'home' && snapshot.status === 'live' && (
+            <span className="sb-poss-dot" title="Hücumda" aria-label="Hücumda" />
           )}
+          {homeInBonus && <span className="sb-bonus-tag">BONUS</span>}
           <span className="sb-score">{snapshot.homeScore}</span>
         </div>
 
         <span className="sb-sep">-</span>
 
-        <div className="sb-team">
+        <div className={`sb-team ${snapshot.offenseSide === 'away' ? 'has-ball' : ''}`}>
           <span className="sb-score">{snapshot.awayScore}</span>
-          {awayInBonus && (
-            <span style={{ fontSize: 8.5, fontWeight: 800, color: '#facc15', background: 'rgba(250,204,21,0.16)', padding: '1px 4px', borderRadius: 4 }}>
-              BONUS
-            </span>
+          {awayInBonus && <span className="sb-bonus-tag">BONUS</span>}
+          {snapshot.offenseSide === 'away' && snapshot.status === 'live' && (
+            <span className="sb-poss-dot" title="Hücumda" aria-label="Hücumda" />
           )}
           <span className={`sb-abbrev ${snapshot.userSide === 'away' ? 'user-team' : ''}`}>
             {snapshot.awayTeam.abbrev}

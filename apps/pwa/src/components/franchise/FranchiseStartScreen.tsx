@@ -38,11 +38,13 @@ export function FranchiseStartScreen({
 }: FranchiseStartScreenProps) {
   const [selectedTeamId, setSelectedTeamId] = useState('LAL');
   const [confFilter, setConfFilter] = useState<'ALL' | 'East' | 'West'>('ALL');
+  const [teamQuery, setTeamQuery] = useState('');
   const [careerName, setCareerName] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const teamCards = useMemo(() => {
+    const q = teamQuery.trim().toLowerCase();
     return db.teams
       .filter((t) => confFilter === 'ALL' || t.conference === confFilter)
       .map((t) => {
@@ -57,8 +59,16 @@ export function FranchiseStartScreen({
           stars: roster.slice(0, 3),
         };
       })
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          c.team.fullName.toLowerCase().includes(q) ||
+          c.team.abbrev.toLowerCase().includes(q) ||
+          c.stars.some((s) => s.name.toLowerCase().includes(q))
+        );
+      })
       .sort((a, b) => b.top5Ovr - a.top5Ovr);
-  }, [db.players, db.teams, confFilter]);
+  }, [db.players, db.teams, confFilter, teamQuery]);
 
   const selectedInfo = useMemo(
     () => teamCards.find((c) => c.team.id === selectedTeamId) ?? teamCards[0],
@@ -180,53 +190,77 @@ export function FranchiseStartScreen({
 
       {/* New Franchise Career Creator */}
       <section className="section-card">
-        <div className="section-head">
-          <h2 className="section-title">🏆 Yeni Franchise Kariyeri Başlat (30 Takım)</h2>
-          <div className="fr-pill-group">
-            {(['ALL', 'East', 'West'] as const).map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={`fr-pill-btn ${confFilter === c ? 'active' : ''}`}
-                onClick={() => setConfFilter(c)}
-              >
-                {c === 'ALL' ? 'Tümü (30)' : c === 'East' ? 'Doğu (15)' : 'Batı (15)'}
-              </button>
-            ))}
+        <div className="section-head" style={{ flexWrap: 'wrap' }}>
+          <h2 className="section-title">🏆 Yeni Franchise Kariyeri Başlat ({teamCards.length} Takım)</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <input
+              id="team-search-input"
+              type="search"
+              className="fr-input fr-search-input"
+              placeholder="Takım veya yıldız ara (örn. Lakers, Jokic)..."
+              value={teamQuery}
+              onChange={(e) => setTeamQuery(e.target.value)}
+            />
+            <div className="fr-pill-group">
+              {(['ALL', 'East', 'West'] as const).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`fr-pill-btn ${confFilter === c ? 'active' : ''}`}
+                  onClick={() => setConfFilter(c)}
+                >
+                  {c === 'ALL' ? 'Tümü (30)' : c === 'East' ? 'Doğu (15)' : 'Batı (15)'}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         <div className="fr-new-layout">
           {/* Team Picker Grid */}
           <div className="fr-team-picker-grid">
-            {teamCards.map((c) => {
-              const active = c.team.id === selectedInfo?.team.id;
-              return (
-                <button
-                  key={c.team.id}
-                  type="button"
-                  className={`fr-team-tile ${active ? 'active' : ''}`}
-                  style={active ? { borderColor: c.team.primaryColor, boxShadow: `0 0 0 1px ${c.team.primaryColor}` } : undefined}
-                  onClick={() => setSelectedTeamId(c.team.id)}
-                >
-                  <div className="fr-team-tile-head">
-                    <span className="fr-team-pill sm" style={{ background: c.team.primaryColor }}>
-                      {c.team.abbrev}
-                    </span>
-                    <span className="ovr-badge">{c.top5Ovr}</span>
-                  </div>
-                  <div className="fr-team-tile-name">{c.team.name}</div>
-                  <div className="fr-team-tile-sub">
-                    {c.stars[0]?.shortName} • ${c.payroll}M
-                  </div>
-                </button>
-              );
-            })}
+            {teamCards.length === 0 ? (
+              <div className="fr-empty-note" style={{ gridColumn: '1 / -1' }}>
+                &ldquo;{teamQuery}&rdquo; aramasına uygun takım veya yıldız bulunamadı.
+              </div>
+            ) : (
+              teamCards.map((c) => {
+                const active = c.team.id === selectedInfo?.team.id;
+                return (
+                  <button
+                    key={c.team.id}
+                    type="button"
+                    className={`fr-team-tile ${active ? 'active' : ''}`}
+                    style={active ? { borderColor: c.team.primaryColor, boxShadow: `0 0 0 1px ${c.team.primaryColor}` } : undefined}
+                    onClick={() => setSelectedTeamId(c.team.id)}
+                  >
+                    <div className="fr-team-tile-head">
+                      <span className="fr-team-pill sm" style={{ background: c.team.primaryColor }}>
+                        {c.team.abbrev}
+                      </span>
+                      <span className="ovr-badge">{c.top5Ovr}</span>
+                    </div>
+                    <div className="fr-team-tile-name">{c.team.name}</div>
+                    <div className="fr-team-tile-sub">
+                      {c.stars[0]?.shortName} • ${c.payroll}M
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </div>
 
           {/* Selected Team Preview + Launch */}
           {selectedInfo && (
-            <div className="fr-selected-preview" style={{ borderTopColor: selectedInfo.team.primaryColor }}>
+            <div
+              className="fr-selected-preview"
+              style={
+                {
+                  borderTopColor: selectedInfo.team.primaryColor,
+                  '--preview-accent': selectedInfo.team.primaryColor,
+                } as React.CSSProperties
+              }
+            >
               <div className="fr-preview-header">
                 <span className="fr-team-pill lg" style={{ background: selectedInfo.team.primaryColor }}>
                   {selectedInfo.team.abbrev}
