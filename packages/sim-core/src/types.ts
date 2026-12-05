@@ -460,4 +460,8 @@ export interface CoachMatchSnapshot {
   possessionCount: number;
   homeQuarterFouls?: number;
   awayQuarterFouls?: number;
+  oppTimeoutsLeft?: number;
+  oppDoubleTeamTargetId?: string | null;
+  oppStopperTargetId?: string | null;
+  oppOffenseSystem?: TeamOffenseSystem;
 }

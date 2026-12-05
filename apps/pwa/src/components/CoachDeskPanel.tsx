@@ -204,6 +204,29 @@ export function CoachDeskPanel({
 
         {tab === 'tactics' && (
           <div className="fm-stack">
+            <div className="fm-tac-block" style={{ background: 'rgba(56, 189, 248, 0.08)', border: '1px solid var(--border-subtle)', borderRadius: 8, padding: '6px 8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, gap: 6 }}>
+                <span style={{ color: 'var(--accent-sky)', fontWeight: 700 }}>
+                  🧠 Rakip Savunma: {DEFENSE_SCHEMES.find((d) => d.id === snapshot.oppDefenseScheme)?.label ?? snapshot.oppDefenseScheme}
+                </span>
+                <span style={{ color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', fontSize: 10 }}>
+                  Mola: {snapshot.oppTimeoutsLeft ?? 7}
+                </span>
+              </div>
+              {snapshot.oppDoubleTeamTargetId && (
+                <div style={{ fontSize: 10.5, color: 'var(--accent-gold)', marginTop: 3 }}>
+                  🔒 İkili Sıkıştırma Hedefi:{' '}
+                  <strong>{userBox.find((p) => p.playerId === snapshot.oppDoubleTeamTargetId)?.shortName ?? ''}</strong>
+                </div>
+              )}
+              {!snapshot.oppDoubleTeamTargetId && snapshot.oppStopperTargetId && (
+                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+                  🛡️ Özel Kilit Hedefi:{' '}
+                  <strong>{userBox.find((p) => p.playerId === snapshot.oppStopperTargetId)?.shortName ?? ''}</strong>
+                </div>
+              )}
+            </div>
+
             <div className="fm-tac-block">
               <span className="tactics-label">Hücum Sistemi</span>
               <div className="fm-chip-wrap">

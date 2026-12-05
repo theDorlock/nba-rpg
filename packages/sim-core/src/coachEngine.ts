@@ -165,8 +165,12 @@ export class CoachMatchEngine {
   private possessionCount = 0;
 
   private userTactics: CoachTactics;
+  private oppTactics: CoachTactics;
   private oppDefenseScheme: DefenseScheme = 'man';
   private timeoutsLeft = 7;
+  private oppTimeoutsLeft = 7;
+  private userRunPts = 0;
+  private lastOppAdjustPoss = -6;
   private momentum = 0;
   private talkBonusPossessions = 0;
   private activeTalkBonus: TimeoutTalkType | null = null;
@@ -265,6 +269,8 @@ export class CoachMatchEngine {
     }
 
     const userRoster = config.userSide === 'home' ? this.homeRoster : this.awayRoster;
+    const oppRoster = config.userSide === 'home' ? this.awayRoster : this.homeRoster;
+    const oppTeam = config.userSide === 'home' ? config.awayTeam : config.homeTeam;
     const initTac = config.initialTactics;
     this.userTactics = {
       offenseSystem: initTac?.offenseSystem ?? 'pnr_heavy',
@@ -285,6 +291,49 @@ export class CoachMatchEngine {
       stopperDefenderId: null,
       stopperTargetId: null,
       autoSubs: initTac?.autoSubs ?? true,
+    };
+
+    // Derive intelligent opening AI Opponent Tactics from roster profile & coach personality
+    const oppTop5 = oppRoster.slice(0, 5);
+    const avgOf = (fn: (p: Player) => number) =>
+      oppTop5.reduce((s, p) => s + fn(p), 0) / Math.max(1, oppTop5.length);
+    const oppThree = avgOf((p) => (p.stats.topThree + p.stats.cornerThree) / 2);
+    const oppPost = Math.max(...oppTop5.map((p) => p.stats.postControl));
+    const oppPass = avgOf((p) => (p.stats.passVision + p.stats.passAccuracy) / 2);
+    const oppSpeed = avgOf((p) => p.stats.speed);
+    const oppIntDef = Math.max(...oppTop5.map((p) => p.stats.interiorDefense));
+    const oppPerimDef = avgOf((p) => p.stats.perimeterDefense);
+    const coachPers = oppTeam.coach.personality;
+
+    const oppOffenseSystem: CoachTactics['offenseSystem'] =
+      oppThree >= 80
+        ? 'five_out'
+        : oppPost >= 86
+          ? 'post_up'
+          : oppPass >= 78 && coachPers !== 'players_coach'
+            ? 'motion'
+            : (oppRoster[0]?.ovr ?? 0) >= 92 && coachPers === 'players_coach'
+              ? 'iso_star'
+              : 'pnr_heavy';
+    const oppPace: CoachTactics['pace'] =
+      coachPers === 'strict' ? 'slow' : oppSpeed >= 79 || coachPers === 'players_coach' ? 'fast' : 'balanced';
+    const openingOppDef: DefenseScheme =
+      oppPerimDef >= 79 ? 'switch' : oppIntDef >= 84 ? 'drop' : coachPers === 'strict' ? 'man' : 'man';
+
+    this.oppDefenseScheme = openingOppDef;
+    this.oppTactics = {
+      offenseSystem: oppOffenseSystem,
+      pace: oppPace,
+      primaryOptionId: oppRoster[0]?.id ?? null,
+      secondaryOptionId: oppRoster[1]?.id ?? null,
+      defenseScheme: openingOppDef,
+      reboundFocus: avgOf((p) => p.stats.rebounding) >= 75 ? 'crash_glass' : 'balanced',
+      intentionalFoul: false,
+      foulUpThree: false,
+      doubleTeamTargetId: null,
+      stopperDefenderId: null,
+      stopperTargetId: null,
+      autoSubs: true,
     };
 
     const resolveOpeningLineup = (side: TeamSide, starterIds?: string[]): Player[] => {
@@ -663,6 +712,10 @@ export class CoachMatchEngine {
       possessionCount: this.possessionCount,
       homeQuarterFouls: this.homeQuarterFouls,
       awayQuarterFouls: this.awayQuarterFouls,
+      oppTimeoutsLeft: this.oppTimeoutsLeft,
+      oppDoubleTeamTargetId: this.oppTactics.doubleTeamTargetId,
+      oppStopperTargetId: this.oppTactics.stopperTargetId,
+      oppOffenseSystem: this.oppTactics.offenseSystem,
     };
   }
 
@@ -673,6 +726,18 @@ export class CoachMatchEngine {
     const userLineup = this.getLineup(userSide);
     const oppLineup = this.getLineup(oppSide);
     const oppStats = oppSide === 'home' ? this.homeStats : this.awayStats;
+
+    if (this.oppTactics.doubleTeamTargetId) {
+      const trapped = userLineup.find((p) => p.id === this.oppTactics.doubleTeamTargetId);
+      if (trapped) {
+        tips.push({
+          id: `opp-dt-${trapped.id}`,
+          severity: 'warn',
+          title: `🔒 Rakip ${trapped.shortName}’e İkili Sıkıştırma Getirdi!`,
+          detail: '5-Out veya şutör setleriyle boş kalan üçlükçülerini cezalandır.',
+        });
+      }
+    }
 
     const foulLimit = this.quarter <= 2 ? 3 : this.quarter === 3 ? 4 : 5;
     for (const p of userLineup) {
@@ -826,11 +891,12 @@ export class CoachMatchEngine {
     });
 
     const isUserDefending = plan.offenseSide !== this.config.userSide;
+    const activeDefTactics = isUserDefending ? this.userTactics : this.oppTactics;
     const defTargets = computeTeamDefensiveTargets(offDots, defDots, { x: this.ball.x, y: this.ball.y }, plan.offenseSide, {
       scheme: plan.defense,
-      doubleTeamTargetId: isUserDefending ? this.userTactics.doubleTeamTargetId : null,
-      stopperDefenderId: isUserDefending ? this.userTactics.stopperDefenderId : null,
-      stopperTargetId: isUserDefending ? this.userTactics.stopperTargetId : null,
+      doubleTeamTargetId: activeDefTactics.doubleTeamTargetId,
+      stopperDefenderId: activeDefTactics.stopperDefenderId,
+      stopperTargetId: activeDefTactics.stopperTargetId,
     }).map((t, idx) => {
       const dot = defDots[idx];
       if (!dot) return t;
@@ -881,9 +947,8 @@ export class CoachMatchEngine {
       const b = this.boxMap.get(d.playerId);
       d.hotCold = b?.hotCold ?? 'normal';
       d.isDoubleTeamed =
-        isUserDefending &&
         d.teamSide === plan.offenseSide &&
-        d.playerId === this.userTactics.doubleTeamTargetId &&
+        d.playerId === activeDefTactics.doubleTeamTargetId &&
         d.hasBall;
     }
 
@@ -1374,10 +1439,22 @@ export class CoachMatchEngine {
   private pickBestLineup(side: TeamSide, isOpeningTip: boolean): Player[] {
     const roster = side === 'home' ? this.homeRoster : this.awayRoster;
     const isClutch = this.quarter >= 4 && this.clockSec <= 300;
+    const isGarbageTime =
+      !isOpeningTip &&
+      this.quarter === 4 &&
+      this.clockSec <= 240 &&
+      Math.abs(this.homeScore - this.awayScore) >= 22 &&
+      side !== this.config.userSide;
+
     const candidates = roster
       .filter((p) => (this.boxMap.get(p.id)?.pf ?? 0) < 6)
-      .map((p) => {
+      .map((p, idx) => {
         const b = this.boxMap.get(p.id)!;
+        if (isGarbageTime) {
+          // Rest top 5 stars in blowouts and give bench players minutes!
+          const benchBoost = idx >= 5 ? 35 : -25;
+          return { p, score: p.ovr + benchBoost + (b.energy - 70) * 0.4 };
+        }
         const foulLimit = this.quarter <= 2 ? 3 : this.quarter === 3 ? 4 : 5;
         const foulPen = b.pf >= foulLimit ? -28 : 0;
         // Stronger mid-game rest curve so starters realistically play ~33-36 min instead of 42+ min
@@ -1404,7 +1481,7 @@ export class CoachMatchEngine {
     const activeIds = new Set([...this.homeOnCourt.map((p) => p.id), ...this.awayOnCourt.map((p) => p.id)]);
     for (const b of this.boxMap.values()) b.isOnCourt = activeIds.has(b.playerId);
 
-    // Clear stale Stopper IDs if defender or target is no longer on the court
+    // Clear stale Stopper / Double-Team IDs for both user and AI if player is off court
     const userOn = this.config.userSide === 'home' ? this.homeOnCourt : this.awayOnCourt;
     const oppOn = this.config.userSide === 'home' ? this.awayOnCourt : this.homeOnCourt;
     if (this.userTactics.stopperDefenderId && !userOn.some((p) => p.id === this.userTactics.stopperDefenderId)) {
@@ -1412,6 +1489,13 @@ export class CoachMatchEngine {
       this.userTactics.stopperTargetId = null;
     } else if (this.userTactics.stopperTargetId && !oppOn.some((p) => p.id === this.userTactics.stopperTargetId)) {
       this.userTactics.stopperTargetId = oppOn[0]?.id ?? null;
+    }
+    if (this.oppTactics.stopperDefenderId && !oppOn.some((p) => p.id === this.oppTactics.stopperDefenderId)) {
+      this.oppTactics.stopperDefenderId = null;
+      this.oppTactics.stopperTargetId = null;
+    }
+    if (this.oppTactics.doubleTeamTargetId && !userOn.some((p) => p.id === this.oppTactics.doubleTeamTargetId)) {
+      this.oppTactics.doubleTeamTargetId = null;
     }
   }
 
@@ -1748,11 +1832,193 @@ export class CoachMatchEngine {
     }
   }
 
+  /**
+   * Adaptive AI Opponent Coach (Paket 2):
+   * Reads LIVE match stats, user runs, hot scorers, paint vs 3PT trends, user press,
+   * and late-game clutch situations to adapt defense, deploy Double-Team/Stopper,
+   * call Timeouts to kill user momentum runs, and execute clutch foul IQ!
+   */
+  private runOpponentCoachAdaptation(): void {
+    const userSide = this.config.userSide;
+    const oppSide: TeamSide = userSide === 'home' ? 'away' : 'home';
+    const oppTeam = this.getTeam(oppSide);
+    const oppCoachName = oppTeam.coach.name;
+    const userStats = userSide === 'home' ? this.homeStats : this.awayStats;
+    const userOnCourt = this.getLineup(userSide);
+    const oppOnCourt = this.getLineup(oppSide);
+    const oppLead = oppSide === 'home' ? this.homeScore - this.awayScore : this.awayScore - this.homeScore;
+    const userMom = userSide === 'home' ? this.momentum : -this.momentum;
+
+    // 1. Late-Game Clutch AI Foul IQ (checked every possession in Q4/OT!)
+    this.oppTactics.intentionalFoul =
+      this.quarter >= 4 && this.clockSec <= 35 && this.clockSec >= 4 && oppLead < 0 && oppLead >= -4;
+    this.oppTactics.foulUpThree =
+      this.quarter >= 4 && this.clockSec <= 28 && this.clockSec >= 3 && oppLead === 3;
+
+    // 2. AI Timeout to break unanswered User Runs (8-0+ run or hostile momentum >= 54)
+    const runThreshold = this.quarter >= 4 ? 8 : 10;
+    if (
+      this.oppTimeoutsLeft > 0 &&
+      this.possessionCount - this.lastOppAdjustPoss >= 5 &&
+      (this.userRunPts >= runThreshold || userMom >= 54)
+    ) {
+      this.oppTimeoutsLeft--;
+      this.lastOppAdjustPoss = this.possessionCount;
+      const runLogged = this.userRunPts;
+      this.userRunPts = 0;
+
+      // Cut user momentum by 65% and refresh opponent energy & best 5!
+      if ((userSide === 'home' && this.momentum > 0) || (userSide === 'away' && this.momentum < 0)) {
+        this.momentum = Math.round(this.momentum * 0.35);
+      }
+      const oppRoster = oppSide === 'home' ? this.homeRoster : this.awayRoster;
+      for (const p of oppRoster) {
+        const b = this.boxMap.get(p.id)!;
+        b.energy = clamp(b.energy + 8, 20, 100);
+      }
+      this.setLineup(oppSide, this.pickBestLineup(oppSide, false));
+      this.syncOnCourtFlags();
+      this.initDotsForCurrentLineups();
+
+      const nextDef = this.chooseAdaptiveOppDefense(userStats, oppOnCourt, oppLead);
+      this.oppDefenseScheme = nextDef;
+      this.oppTactics.defenseScheme = nextDef;
+      const dNames: Record<DefenseScheme, string> = {
+        man: 'Adam Adama',
+        switch: 'Switch',
+        zone_23: '2-3 Alan',
+        drop: 'Drop',
+        press: 'Tam Saha Baskı',
+      };
+      this.calloutText = `⏸️ ${oppTeam.abbrev} MOLA!`;
+      this.calloutSide = oppSide;
+      this.pushFeed(
+        'timeout',
+        `⏸️ RAKİP MOLA! Koç ${oppCoachName}${runLogged >= 6 ? ` ${runLogged}-0 serini kesmek için` : ' ivmeyi kırmak için'} mola aldı (${this.oppTimeoutsLeft} mola kaldı) → ${dNames[nextDef]} savunmasına geçti!`,
+        oppSide,
+        true,
+      );
+    }
+
+    // 3. Periodic Tactical Adaptation (every 6 possessions)
+    if (this.possessionCount - this.lastOppAdjustPoss < 6) return;
+    this.lastOppAdjustPoss = this.possessionCount;
+
+    // 3a. Adapt Defensive Scheme to what's actually hurting AI
+    const prevDef = this.oppTactics.defenseScheme;
+    const nextDef = this.chooseAdaptiveOppDefense(userStats, oppOnCourt, oppLead);
+    if (nextDef !== prevDef) {
+      this.oppDefenseScheme = nextDef;
+      this.oppTactics.defenseScheme = nextDef;
+      const dNames: Record<DefenseScheme, string> = {
+        man: 'Adam Adama',
+        switch: 'Switch (Değişim)',
+        zone_23: '2-3 Alan Savunması',
+        drop: 'Drop (Çember Koru)',
+        press: 'Tam Saha Baskı',
+      };
+      this.pushFeed(
+        'coach',
+        `🧠 RAKİP ADAPTASYON: Koç ${oppCoachName} savunmayı ${dNames[nextDef]} şemasına çevirdi!`,
+        oppSide,
+        true,
+      );
+    }
+
+    // 3b. Target scorching user star with real AI Stopper & AI Double-Team!
+    const hotThreat = [...userOnCourt]
+      .map((p) => ({ p, b: this.boxMap.get(p.id)! }))
+      .sort((a, b) => b.b.pts - a.b.pts || b.p.ovr - a.p.ovr)[0];
+
+    const shouldDouble =
+      hotThreat &&
+      (hotThreat.b.hotCold === 'hot' ||
+        hotThreat.b.pts >= 24 ||
+        (this.quarter >= 4 && this.clockSec <= 300 && hotThreat.b.pts >= 18 && hotThreat.p.ovr >= 88));
+
+    const prevDt = this.oppTactics.doubleTeamTargetId;
+    if (shouldDouble && hotThreat) {
+      this.oppTactics.doubleTeamTargetId = hotThreat.p.id;
+      const bestDefender = [...oppOnCourt].sort(
+        (a, b) => (b.stats.perimeterDefense + b.stats.defensiveIQ) - (a.stats.perimeterDefense + a.stats.defensiveIQ),
+      )[0];
+      this.oppTactics.stopperDefenderId = bestDefender?.id ?? null;
+      this.oppTactics.stopperTargetId = hotThreat.p.id;
+      if (prevDt !== hotThreat.p.id) {
+        this.pushFeed(
+          'coach',
+          `🔒 RAKİP ÖNLEM: Koç ${oppCoachName}, alev alan ${hotThreat.p.shortName} (${hotThreat.b.pts}S) için İkili Sıkıştırma + ${bestDefender?.shortName ?? ''} kilidi getirdi!`,
+          oppSide,
+          true,
+        );
+      }
+    } else if (hotThreat && hotThreat.b.pts >= 16) {
+      this.oppTactics.doubleTeamTargetId = null;
+      const bestDefender = [...oppOnCourt].sort(
+        (a, b) => (b.stats.perimeterDefense + b.stats.defensiveIQ) - (a.stats.perimeterDefense + a.stats.defensiveIQ),
+      )[0];
+      this.oppTactics.stopperDefenderId = bestDefender?.id ?? null;
+      this.oppTactics.stopperTargetId = hotThreat.p.id;
+    } else {
+      this.oppTactics.doubleTeamTargetId = null;
+      this.oppTactics.stopperDefenderId = null;
+      this.oppTactics.stopperTargetId = null;
+    }
+
+    // 3c. Adapt AI Rebound Focus if user is crushing fast breaks or offensive glass
+    if (userStats.fastBreakPts >= 16) {
+      this.oppTactics.reboundFocus = 'protect_transition';
+    } else if (oppLead < -6 && this.quarter >= 4) {
+      this.oppTactics.reboundFocus = 'crash_glass';
+    }
+  }
+
+  private chooseAdaptiveOppDefense(
+    userStats: TeamMatchStats,
+    oppOnCourt: Player[],
+    oppLead: number,
+  ): DefenseScheme {
+    // Late Q4 desperation full-court press when trailing by 7-15 pts
+    if (this.quarter >= 4 && this.clockSec <= 210 && oppLead <= -7 && oppLead >= -15) {
+      return 'press';
+    }
+
+    const user3Pct = userStats.tpa >= 8 ? userStats.tpm / userStats.tpa : 0.34;
+    const hasRimProtector = oppOnCourt.some((p) => p.stats.interiorDefense >= 82 || p.stats.block >= 80);
+    const avgPerimDef = oppOnCourt.reduce((s, p) => s + p.stats.perimeterDefense, 0) / Math.max(1, oppOnCourt.length);
+
+    // If user is torching 3s, immediately abandon Zone!
+    if (user3Pct >= 0.41 && userStats.tpa >= 9) {
+      return avgPerimDef >= 76 ? 'switch' : 'man';
+    }
+    // If user is dominating the paint, clamp the rim with Drop or 2-3 Zone!
+    if (userStats.paintPts >= 20 && userStats.paintPts > userStats.tpm * 3 + 8) {
+      return hasRimProtector ? 'drop' : 'zone_23';
+    }
+    // If user is running heavy PnR, deploy Switch or Drop!
+    if (this.userTactics.offenseSystem === 'pnr_heavy') {
+      return avgPerimDef >= 76 ? 'switch' : hasRimProtector ? 'drop' : 'man';
+    }
+    if (this.userTactics.offenseSystem === 'five_out') {
+      return 'switch';
+    }
+    if (this.userTactics.offenseSystem === 'post_up') {
+      return hasRimProtector ? 'drop' : 'zone_23';
+    }
+    return avgPerimDef >= 78 ? 'switch' : 'man';
+  }
+
   private buildNextPossessionPlan(): PlannedCoachPossession {
     const offSide = this.offenseSide;
     const defSide: TeamSide = offSide === 'home' ? 'away' : 'home';
     const isUserOff = offSide === this.config.userSide;
     const isUserDef = !isUserOff;
+
+    // Run Adaptive AI Opponent Coach before planning this possession!
+    this.runOpponentCoachAdaptation();
+
+    const offTactics = isUserOff ? this.userTactics : this.oppTactics;
+    const defTactics = isUserDef ? this.userTactics : this.oppTactics;
 
     const offenseOrder = sortLineupSlots(this.getLineup(offSide));
     const defenseOrder = sortLineupSlots(this.getLineup(defSide));
@@ -1767,68 +2033,63 @@ export class CoachMatchEngine {
       return getEffectiveComposites(p, b.energy, b.pf, this.quarter, b.mildKnock, isClutch);
     });
 
-    if (this.possessionCount % 10 === 0) {
-      this.oppDefenseScheme = this.rng.weightedPick(['man', 'switch', 'zone_23', 'drop'], [42, 24, 20, 14]);
-    }
-    const defense: DefenseScheme = isUserDef ? this.userTactics.defenseScheme : this.oppDefenseScheme;
+    const defense: DefenseScheme = defTactics.defenseScheme;
 
     const isManualCustom = Boolean(isUserOff && this.queuedCustomPlay);
     let customPlay: CustomPlay | null = isManualCustom ? this.queuedCustomPlay : null;
     if (isManualCustom) this.queuedCustomPlay = null;
+
+    // AI Press-Breaker response: if user presses AI, AI specifically looks for Press Breaker sets!
+    const aiRunningPressBreaker = !isUserOff && defense === 'press';
 
     const baseFastChance =
       this.nextStartTrigger === 'off_rebound'
         ? 0
         : this.nextStartTrigger === 'steal'
           ? 0.65
-          : (isUserOff && this.userTactics.pace === 'fast' ? 0.28 : isUserOff && this.userTactics.pace === 'slow' ? 0.06 : 0.14) +
+          : (offTactics.pace === 'fast' ? 0.27 : offTactics.pace === 'slow' ? 0.06 : 0.14) +
             (isUserOff && this.activeTalkBonus === 'pace_push' && this.talkBonusPossessions > 0 ? 0.14 : 0);
-    const fastChance = isUserDef
-      ? this.userTactics.reboundFocus === 'crash_glass'
+    const fastChance =
+      defTactics.reboundFocus === 'crash_glass'
         ? clamp(baseFastChance + 0.13, 0, 0.85)
-        : this.userTactics.reboundFocus === 'protect_transition'
+        : defTactics.reboundFocus === 'protect_transition'
           ? baseFastChance * 0.28
-          : baseFastChance
-      : baseFastChance;
+          : baseFastChance;
     const wantsFastBreak = !customPlay && this.rng.chance(fastChance);
 
-    // Step 1: Pick desired shooter FIRST with realistic NBA usage curve + coaching options + hot hand!
+    // Step 1: Pick desired shooter FIRST with realistic NBA usage curve + symmetric coaching options + hot hand!
     const shooterWeights = offComps.map((c, i) => {
       let w = Math.pow(Math.max(0.08, c.usageWeight), 0.56);
       const p = offenseOrder[i];
       const b = this.boxMap.get(p.id)!;
       if (b.hotCold === 'hot') w *= 1.32;
       if (b.hotCold === 'cold') w *= 0.85;
-      if (isUserOff) {
-        if (p.id === this.userTactics.primaryOptionId) {
-          w *= this.userTactics.offenseSystem === 'iso_star' ? 2.15 : 1.55;
-          if (this.activeTalkBonus === 'feed_star' && this.talkBonusPossessions > 0) w *= 1.35;
-        } else if (p.id === this.userTactics.secondaryOptionId) {
-          w *= 1.28;
-        }
+      if (p.id === offTactics.primaryOptionId) {
+        w *= offTactics.offenseSystem === 'iso_star' ? 2.15 : 1.55;
+        if (isUserOff && this.activeTalkBonus === 'feed_star' && this.talkBonusPossessions > 0) w *= 1.35;
+      } else if (p.id === offTactics.secondaryOptionId) {
+        w *= 1.28;
       }
-      if (isUserDef && p.id === this.userTactics.doubleTeamTargetId) w *= 0.48;
+      if (p.id === defTactics.doubleTeamTargetId) w *= 0.48;
       return w;
     });
     const desiredShooterSlot = offenseOrder.indexOf(this.rng.weightedPick(offenseOrder, shooterWeights));
 
-    // Step 2: Select built-in play weighted strongly toward desiredShooterSlot so 1st/2nd options ACTUALLY get the ball!
+    // Step 2: Select built-in play weighted strongly toward desiredShooterSlot + offense system + defense counters!
     if (!customPlay && !wantsFastBreak && BUILTIN_CUSTOM_PLAYS.length > 0 && this.rng.chance(0.72)) {
       const prevId = this.lastBuiltinIdBySide[offSide];
       const candidates = BUILTIN_CUSTOM_PLAYS.filter((p) => p.id !== prevId);
       const weights = candidates.map((p) => {
         let w = 1.0;
         if (p.shooterSlot === desiredShooterSlot) w *= 5.2;
-        if (p.counters?.includes(defense)) w *= 2.2;
+        if (p.counters?.includes(defense)) w *= aiRunningPressBreaker ? 4.2 : 2.2;
         if (isClutch && p.category === 'ATO & Son Top') w *= 2.0;
-        if (isUserOff) {
-          const sys = this.userTactics.offenseSystem;
-          if (sys === 'pnr_heavy' && p.category === 'PnR & Ball-Screen') w *= 2.6;
-          else if (sys === 'motion' && p.category === 'Şutör & Hareketli') w *= 2.6;
-          else if (sys === 'five_out' && (p.category === 'Şutör & Hareketli' || p.id.includes('five-out') || p.id.includes('spread'))) w *= 2.4;
-          else if (sys === 'post_up' && (p.category === 'Alan Kırıcı & Sistem' || p.id.includes('post'))) w *= 2.4;
-          else if (sys === 'iso_star' && (p.category === 'ATO & Son Top' || p.id.includes('iso'))) w *= 2.5;
-        }
+        const sys = offTactics.offenseSystem;
+        if (sys === 'pnr_heavy' && p.category === 'PnR & Ball-Screen') w *= 2.6;
+        else if (sys === 'motion' && p.category === 'Şutör & Hareketli') w *= 2.6;
+        else if (sys === 'five_out' && (p.category === 'Şutör & Hareketli' || p.id.includes('five-out') || p.id.includes('spread'))) w *= 2.4;
+        else if (sys === 'post_up' && (p.category === 'Alan Kırıcı & Sistem' || p.id.includes('post'))) w *= 2.4;
+        else if (sys === 'iso_star' && (p.category === 'ATO & Son Top' || p.id.includes('iso'))) w *= 2.5;
         return w;
       });
       customPlay = this.rng.weightedPick(candidates, weights);
@@ -1840,12 +2101,12 @@ export class CoachMatchEngine {
       : desiredShooterSlot;
 
     const shooter = offenseOrder[shooterSlot];
-    const isDoubleTeamed = isUserDef && shooter.id === this.userTactics.doubleTeamTargetId;
+    const isDoubleTeamed = shooter.id === defTactics.doubleTeamTargetId;
 
     let defenderSlot = shooterSlot;
     let isStopperMatchup = false;
-    if (isUserDef && this.userTactics.stopperDefenderId && shooter.id === this.userTactics.stopperTargetId) {
-      const stopIdx = defenseOrder.findIndex((p) => p.id === this.userTactics.stopperDefenderId);
+    if (defTactics.stopperDefenderId && shooter.id === defTactics.stopperTargetId) {
+      const stopIdx = defenseOrder.findIndex((p) => p.id === defTactics.stopperDefenderId);
       if (stopIdx >= 0) {
         defenderSlot = stopIdx;
         isStopperMatchup = true;
@@ -1879,34 +2140,32 @@ export class CoachMatchEngine {
         corner3: t.spotUp * 0.9 + shooter.stats.cornerThree * 0.2,
         top3: t.pnrHandler * 0.5 + t.offScreen * 0.7 + t.spotUp * 0.4 + shooter.stats.topThree * 0.2,
       };
-      if (isUserOff) {
-        switch (this.userTactics.offenseSystem) {
-          case 'five_out':
-            zw.corner3 *= 2.4;
-            zw.top3 *= 2.2;
-            zw.post *= 0.25;
-            break;
-          case 'post_up':
-            zw.post *= 3.2;
-            zw.rim *= 1.6;
-            zw.top3 *= 0.5;
-            break;
-          case 'pnr_heavy':
-            zw.rim *= 1.9;
-            zw.floater *= 1.8;
-            zw.corner3 *= 1.4;
-            break;
-          case 'motion':
-            zw.corner3 *= 1.8;
-            zw.mid *= 1.4;
-            zw.rim *= 1.3;
-            break;
-          case 'iso_star':
-            zw.mid *= 1.7;
-            zw.rim *= 1.5;
-            zw.top3 *= 1.4;
-            break;
-        }
+      switch (offTactics.offenseSystem) {
+        case 'five_out':
+          zw.corner3 *= 2.4;
+          zw.top3 *= 2.2;
+          zw.post *= 0.25;
+          break;
+        case 'post_up':
+          zw.post *= 3.2;
+          zw.rim *= 1.6;
+          zw.top3 *= 0.5;
+          break;
+        case 'pnr_heavy':
+          zw.rim *= 1.9;
+          zw.floater *= 1.8;
+          zw.corner3 *= 1.4;
+          break;
+        case 'motion':
+          zw.corner3 *= 1.8;
+          zw.mid *= 1.4;
+          zw.rim *= 1.3;
+          break;
+        case 'iso_star':
+          zw.mid *= 1.7;
+          zw.rim *= 1.5;
+          zw.top3 *= 1.4;
+          break;
       }
       if (defense === 'zone_23') {
         zw.corner3 *= 1.7;
@@ -1946,25 +2205,14 @@ export class CoachMatchEngine {
       if (wantsFastBreak) {
         play = 'fast_break';
       } else {
-        let pool: PlayType[];
-        if (isUserOff) {
-          const sysPools: Record<CoachTactics['offenseSystem'], PlayType[]> = {
-            pnr_heavy: ['pnr', 'side_pnr', 'spain_pnr', 'horns', 'drive_kick'],
-            five_out: ['five_out', 'drive_kick', 'elevator', 'dho_weave', 'side_pnr'],
-            motion: ['princeton_cut', 'flex_offense', 'dho_weave', 'elevator', 'horns', 'five_out'],
-            post_up: ['post_iso', 'princeton_cut', 'flex_offense', 'horns'],
-            iso_star: ['drive_kick', 'side_pnr', 'pnr', 'five_out', 'post_iso'],
-          };
-          pool = sysPools[this.userTactics.offenseSystem];
-        } else {
-          // Diverse NBA league offense repertoire across all 11 half-court sets!
-          pool =
-            shotZone === 'post'
-              ? ['post_iso', 'princeton_cut', 'flex_offense', 'horns']
-              : shotZone === 'corner3' || shotZone === 'top3'
-                ? ['elevator', 'dho_weave', 'spain_pnr', 'drive_kick', 'five_out', 'side_pnr']
-                : ['pnr', 'side_pnr', 'spain_pnr', 'horns', 'princeton_cut', 'flex_offense', 'drive_kick'];
-        }
+        const sysPools: Record<CoachTactics['offenseSystem'], PlayType[]> = {
+          pnr_heavy: ['pnr', 'side_pnr', 'spain_pnr', 'horns', 'drive_kick'],
+          five_out: ['five_out', 'drive_kick', 'elevator', 'dho_weave', 'side_pnr'],
+          motion: ['princeton_cut', 'flex_offense', 'dho_weave', 'elevator', 'horns', 'five_out'],
+          post_up: ['post_iso', 'princeton_cut', 'flex_offense', 'horns'],
+          iso_star: ['drive_kick', 'side_pnr', 'pnr', 'five_out', 'post_iso'],
+        };
+        const pool = sysPools[offTactics.offenseSystem];
         // Anti-repetition: avoid calling the exact same play twice in a row!
         const prevPlay = this.lastPlayBySide[offSide];
         const filtered = pool.filter((p) => p !== prevPlay);
@@ -2144,13 +2392,13 @@ export class CoachMatchEngine {
       // Switch genuinely shuts down ALL PnR & Ball-Screen plays (including custom/32-playbook PnRs!)
       // Trade-off: Bigs / ISO stars punish mismatches inside!
       if (isPnRAction) tacticalMod -= 0.058;
-      else if (shotZone === 'post' || (isUserOff && this.userTactics.offenseSystem === 'iso_star')) tacticalMod += 0.045;
+      else if (shotZone === 'post' || offTactics.offenseSystem === 'iso_star') tacticalMod += 0.045;
     } else if (defense === 'press') {
       // Press trade-off: when offense breaks the press, they get high-percentage open looks!
-      tacticalMod += 0.068;
+      tacticalMod += aiRunningPressBreaker ? 0.078 : 0.068;
     }
 
-    if (isUserDef && this.userTactics.doubleTeamTargetId) {
+    if (defTactics.doubleTeamTargetId) {
       if (isDoubleTeamed) tacticalMod -= 0.135;
       else if (isThree) tacticalMod += 0.07;
     }
@@ -2173,7 +2421,7 @@ export class CoachMatchEngine {
       if (isUserDef && this.activeTalkBonus === 'defense_intensity') tacticalMod -= 0.055;
     }
 
-    const transitionPenalty = isUserDef && play === 'fast_break' && this.userTactics.reboundFocus === 'crash_glass' ? 0.055 : 0;
+    const transitionPenalty = play === 'fast_break' && defTactics.reboundFocus === 'crash_glass' ? 0.055 : 0;
     const baseTacticalMod = tacticalMod + transitionPenalty;
 
     const shotQuality: 'open' | 'contested' | 'heavy' =
@@ -2182,11 +2430,11 @@ export class CoachMatchEngine {
     const tovProb = clamp(
       0.122 +
         (teamSteal - sComp.ballSecurity) * 0.14 +
-        (defense === 'press' ? 0.042 : 0) +
+        (defense === 'press' ? (aiRunningPressBreaker ? 0.022 : 0.042) : 0) +
         (isDoubleTeamed ? 0.065 : 0) +
         (isStopperMatchup ? 0.025 : 0) -
         momNorm * 0.015 +
-        (isUserOff && this.userTactics.pace === 'fast' ? 0.022 : 0),
+        (offTactics.pace === 'fast' ? 0.022 : 0),
       0.06,
       0.30,
     );
@@ -2205,10 +2453,10 @@ export class CoachMatchEngine {
     const bonusThreshold = this.quarter > 4 ? 3 : 4; // 5th foul in regulation (4th in OT) triggers Bonus!
     const inBonusAfterThisFoul = defQuarterFouls >= bonusThreshold || (this.clockSec <= 120 && defQuarterFouls >= 1);
 
-    const userLead = this.config.userSide === 'home' ? this.homeScore - this.awayScore : this.awayScore - this.homeScore;
+    const defLead = defSide === 'home' ? this.homeScore - this.awayScore : this.awayScore - this.homeScore;
     const triggerFoulUpThree =
-      isUserDef && this.userTactics.foulUpThree && this.quarter >= 4 && this.clockSec <= 35 && userLead === 3;
-    const triggerIntentionalFoul = isUserDef && this.userTactics.intentionalFoul;
+      defTactics.foulUpThree && this.quarter >= 4 && this.clockSec <= 35 && defLead === 3;
+    const triggerIntentionalFoul = defTactics.intentionalFoul;
 
     // Non-shooting floor foul (realistic NBA reach-in / off-ball fouls -> drives authentic ~19 PF/team & Bonus!)
     const floorFoulProb = clamp(0.055 + (defense === 'press' ? 0.055 : 0) + (isStopperMatchup ? 0.02 : 0), 0.03, 0.14);
@@ -2291,17 +2539,15 @@ export class CoachMatchEngine {
     let rebounderId = defenseOrder[4]?.id ?? defenseOrder[0].id;
     if (needsReb) {
       let oRebRate = defense === 'zone_23' ? 0.28 : 0.22;
-      if (isUserOff) {
-        if (this.userTactics.reboundFocus === 'crash_glass') oRebRate += 0.085;
-        else if (this.userTactics.reboundFocus === 'protect_transition') oRebRate -= 0.08;
-      }
+      if (offTactics.reboundFocus === 'crash_glass') oRebRate += 0.085;
+      else if (offTactics.reboundFocus === 'protect_transition') oRebRate -= 0.08;
       offRebound = this.rng.chance(clamp(oRebRate, 0.08, 0.40));
       const rebPool = offRebound ? offenseOrder : defenseOrder;
       const rebComps = offRebound ? offComps : defComps;
       rebounderId = this.rng.weightedPick(rebPool, rebComps.map((c) => Math.pow(c.rebounding, 2.2))).id;
     }
 
-    const paceDelta = isUserOff ? (this.userTactics.pace === 'fast' ? -2.5 : this.userTactics.pace === 'slow' ? 3.5 : 0) : 0;
+    const paceDelta = offTactics.pace === 'fast' ? -2.5 : offTactics.pace === 'slow' ? 3.5 : 0;
     const rawClock =
       isShotClockViolation
         ? Math.min(24, this.nextStartTrigger === 'off_rebound' ? 14 : 24)
@@ -2744,8 +2990,9 @@ export class CoachMatchEngine {
         const staminaScale = 1.25 - (p.stats.stamina / 100) * 0.45;
         const ironManMult = hasBadge(p, 'ironMan') ? 0.75 : 1.0;
         const isUserTeam = p.teamId === this.getTeam(this.config.userSide).id;
-        const pressMult = isUserTeam && this.userTactics.defenseScheme === 'press' ? 1.42 : 1.0;
-        const paceMult = isUserTeam && this.userTactics.pace === 'fast' ? 1.18 : 1.0;
+        const teamTac = isUserTeam ? this.userTactics : this.oppTactics;
+        const pressMult = teamTac.defenseScheme === 'press' ? 1.42 : 1.0;
+        const paceMult = teamTac.pace === 'fast' ? 1.18 : 1.0;
         b.energy = clamp(b.energy - (sec / 30) * 1.5 * staminaScale * ironManMult * pressMult * paceMult, 15, 100);
       } else {
         b.energy = clamp(b.energy + (sec / 24) * 3.1, 15, 100);
@@ -2756,6 +3003,8 @@ export class CoachMatchEngine {
 
   private applyPlusMinus(scoringSide: TeamSide, pts: number): void {
     if (pts <= 0) return;
+    if (scoringSide === this.config.userSide) this.userRunPts += pts;
+    else this.userRunPts = 0;
     for (const p of this.homeOnCourt) this.boxMap.get(p.id)!.plusMinus += scoringSide === 'home' ? pts : -pts;
     for (const p of this.awayOnCourt) this.boxMap.get(p.id)!.plusMinus += scoringSide === 'away' ? pts : -pts;
   }
