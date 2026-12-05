@@ -1,6 +1,13 @@
 import { getEffectiveComposites, hasBadge } from './ratings';
 import { SeededRng } from './rng';
-import { computeTacticImpact, deriveTeamTactics } from './tacticModifiers';
+import {
+  buildRosterTacticProfile,
+  computeSharedChemistryFgMod,
+  computeSharedChemistryTovMod,
+  computeTacticImpact,
+  deriveTeamTactics,
+  zoneFgModFor,
+} from './tacticModifiers';
 import {
   INJURY_TIER_META,
   type CompactGameBox,
@@ -206,7 +213,8 @@ function buildSimUnits(
   }
 
   const scale = 240 / Math.max(1, totalMin);
-  const chemMod = 0.97 + (clamp(chemistry, 0, 100) / 100) * 0.055; // 0.97 .. 1.025
+  const chemMod = 1.0; // Chemistry now applied identically to Live 2D via computeSharedChemistryFgMod/TovMod
+  void chemistry;
 
   return rotation.map((p) => {
     const moraleMod = 0.96 + (clamp(p.morale, 0, 100) / 100) * 0.07; // 0.96 .. 1.03
@@ -323,8 +331,12 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     input.awayLoadManagement,
   );
 
-  const homeOffImpact = computeTacticImpact(homeTactics, awayTactics);
-  const awayOffImpact = computeTacticImpact(awayTactics, homeTactics);
+  const homeProfile = buildRosterTacticProfile(homeUnits.map((u) => u.player));
+  const awayProfile = buildRosterTacticProfile(awayUnits.map((u) => u.player));
+  const homeOffImpact = computeTacticImpact(homeTactics, awayTactics, homeProfile, awayProfile);
+  const awayOffImpact = computeTacticImpact(awayTactics, homeTactics, awayProfile, homeProfile);
+  const homeChem = input.homeChemistry ?? 76;
+  const awayChem = input.awayChemistry ?? 76;
 
   // Subtle authentic in-season training impact (shooting / defense)
   if (input.homeTrainingFocus === 'shooting') {
@@ -357,6 +369,8 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     offUnits: SimUnit[],
     defUnits: SimUnit[],
     offIsHome: boolean,
+    offChemistry: number,
+    oppDefScheme: CoachTactics['defenseScheme'],
     impact: ReturnType<typeof computeTacticImpact>,
     oppPDef: number,
     oppIDef: number,
@@ -372,7 +386,9 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     const stlWeights = defPool.map((u) => Math.max(0.03, Math.pow(Math.max(0.2, u.stlR), 3.0) * (u.minSec / 1800)));
     const blkWeights = defPool.map((u) => Math.max(0.02, Math.pow(Math.max(0.18, u.blkR), 5.0) * (u.minSec / 1800)));
     const pfWeights = defPool.map((u) => Math.max(0.05, (1.15 - u.pDef * 0.4) * (u.minSec / 1800)));
-    const homeEdge = offIsHome ? 0.016 : -0.012;
+    const homeEdge = offIsHome ? 0.014 : -0.01;
+    const chemFgMod = computeSharedChemistryFgMod(offChemistry);
+    const chemTovMod = computeSharedChemistryTovMod(offChemistry);
     const offRebRateBase = clamp(0.23 + impact.offRebMod, 0.13, 0.34);
 
     let remaining = possCount;
@@ -380,11 +396,11 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
       remaining--;
       const shooter = rng.weightedPick(offPool, offWeights);
 
-      // 1. Turnover check
+      // 1. Turnover check (with shared chemistry & roster-fit tactic TOV mod!)
       const tovProb = clamp(
-        0.13 + (0.72 - shooter.sec) * 0.08 + impact.tovMod - (offIsHome ? 0.005 : 0),
+        0.13 + (0.72 - shooter.sec) * 0.08 + impact.tovMod + chemTovMod - (offIsHome ? 0.005 : 0),
         0.075,
-        0.23,
+        0.24,
       );
       if (rng.chance(tovProb)) {
         shooter.tov++;
@@ -394,14 +410,33 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
         continue;
       }
 
-      // 2. Shot zone selection (three / rim / post / mid)
-      const rZone = rng.next();
+      // 2. Shot zone selection — DEFENSE SCHEME ACTUALLY SHIFTS OPPONENT SHOT SELECTION!
+      let threeS = shooter.threeShare;
+      let rimS = shooter.rimShare;
+      let postS = shooter.postShare;
+      let midS = Math.max(0.05, 1 - threeS - rimS - postS);
+
+      if (oppDefScheme === 'zone_23') {
+        threeS *= 1.32; // Zone invites 3-point attempts!
+        rimS *= 0.72;
+        postS *= 0.78;
+      } else if (oppDefScheme === 'drop') {
+        midS *= 1.38; // Drop concedes pull-up midrange & floaters!
+        threeS *= 1.12;
+        rimS *= 0.74;
+      } else if (oppDefScheme === 'switch') {
+        postS *= 1.28; // Switch creates post & mid ISO mismatches!
+        midS *= 1.22;
+        threeS *= 0.86;
+      }
+      const totalS = threeS + rimS + postS + midS;
+      const rZone = rng.next() * totalS;
       const zone: 'three' | 'rim' | 'post' | 'mid' =
-        rZone < shooter.threeShare
+        rZone < threeS
           ? 'three'
-          : rZone < shooter.threeShare + shooter.rimShare
+          : rZone < threeS + rimS
             ? 'rim'
-            : rZone < shooter.threeShare + shooter.rimShare + shooter.postShare
+            : rZone < threeS + rimS + postS
               ? 'post'
               : 'mid';
 
@@ -467,29 +502,30 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
         continue;
       }
 
-      // Make probability with unified shared tactic modifiers!
+      // Make probability with unified shared tactic & chemistry modifiers!
+      const tacZoneMod = zoneFgModFor(impact, zone) + chemFgMod;
       let makeProb: number;
       if (zone === 'three') {
         makeProb = clamp(
-          0.34 + (shooter.three - 0.74) * 0.28 - (oppPDef - 0.72) * 0.14 + homeEdge + impact.threeFgMod,
+          0.34 + (shooter.three - 0.74) * 0.28 - (oppPDef - 0.72) * 0.14 + homeEdge + tacZoneMod,
           0.20,
           0.47,
         );
       } else if (zone === 'rim') {
         makeProb = clamp(
-          0.602 + (shooter.rim - 0.74) * 0.32 - (oppIDef - 0.72) * 0.19 + homeEdge + impact.rimFgMod,
+          0.602 + (shooter.rim - 0.74) * 0.32 - (oppIDef - 0.72) * 0.19 + homeEdge + tacZoneMod,
           0.36,
           0.76,
         );
       } else if (zone === 'post') {
         makeProb = clamp(
-          0.485 + (shooter.post - 0.72) * 0.30 - (oppIDef - 0.72) * 0.18 + homeEdge + impact.postFgMod,
+          0.485 + (shooter.post - 0.72) * 0.30 - (oppIDef - 0.72) * 0.18 + homeEdge + tacZoneMod,
           0.30,
           0.68,
         );
       } else {
         makeProb = clamp(
-          0.432 + (shooter.mid - 0.72) * 0.30 - (oppPDef - 0.72) * 0.15 + homeEdge + impact.midFgMod,
+          0.432 + (shooter.mid - 0.72) * 0.30 - (oppPDef - 0.72) * 0.15 + homeEdge + tacZoneMod,
           0.25,
           0.58,
         );
@@ -546,7 +582,7 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
 
   // === INTERLEAVED 4-QUARTER SIMULATION WITH REAL FATIGUE, FOUL TROUBLE & Q4 CLUTCH ===
   const drainQuarterEnergy = (units: SimUnit[], tactics: CoachTactics, focus: TrainingFocus | undefined, q: number) => {
-    const pressMult = tactics.defenseScheme === 'press' ? 1.38 : 1.0;
+    const pressMult = tactics.defenseScheme === 'press' ? 1.32 : 1.0;
     const paceMult = tactics.pace === 'fast' ? 1.15 : tactics.pace === 'slow' ? 0.92 : 1.0;
     const condMult = focus === 'conditioning' ? 0.90 : 1.0;
     const halfRest = q === 2 ? 12 : 4;
@@ -570,8 +606,8 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     const awayIDef = teamWeightedAvg(awayUnits, (u) => u.iDef);
 
     const qPoss = qPossBase + (q <= qPossRem ? 1 : 0);
-    simQuarterPossessions(qPoss, homeUnits, awayUnits, true, homeOffImpact, awayPDef, awayIDef);
-    simQuarterPossessions(qPoss, awayUnits, homeUnits, false, awayOffImpact, homePDef, homeIDef);
+    simQuarterPossessions(qPoss, homeUnits, awayUnits, true, homeChem, awayTactics.defenseScheme, homeOffImpact, awayPDef, awayIDef);
+    simQuarterPossessions(qPoss, awayUnits, homeUnits, false, awayChem, homeTactics.defenseScheme, awayOffImpact, homePDef, homeIDef);
 
     drainQuarterEnergy(homeUnits, homeTactics, input.homeTrainingFocus, q);
     drainQuarterEnergy(awayUnits, awayTactics, input.awayTrainingFocus, q);
@@ -591,8 +627,8 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     const awayPDef = teamWeightedAvg(awayUnits, (u) => u.pDef);
     const awayIDef = teamWeightedAvg(awayUnits, (u) => u.iDef);
 
-    simQuarterPossessions(10, homeUnits.slice(0, 6), awayUnits.slice(0, 6), true, homeOffImpact, awayPDef, awayIDef);
-    simQuarterPossessions(10, awayUnits.slice(0, 6), homeUnits.slice(0, 6), false, awayOffImpact, homePDef, homeIDef);
+    simQuarterPossessions(10, homeUnits.slice(0, 6), awayUnits.slice(0, 6), true, homeChem, awayTactics.defenseScheme, homeOffImpact, awayPDef, awayIDef);
+    simQuarterPossessions(10, awayUnits.slice(0, 6), homeUnits.slice(0, 6), false, awayChem, homeTactics.defenseScheme, awayOffImpact, homePDef, homeIDef);
   }
   if (homeScore === awayScore) {
     homeUnits[0].pts += 2;
@@ -679,16 +715,16 @@ export function rollPostGameInjuries(
     const p = players.find((x) => x.id === row.playerId);
     if (!p || p.injury) continue;
 
-    // Base chance ~0.28% per player-game (~2.5% per team-game across 9 rotation players)
+    // Authentic NBA injury frequency (~6-7 distinct knocks/team/season, ~64% Tier 1 minor, ~2% Tier 4)
     const minFactor = clamp(row.minSec / 1800, 0.4, 1.5);
     const durFactor = clamp(1.45 - (p.stats.durability / 100) * 0.9, 0.55, 1.45);
     const ageFactor = p.age >= 33 ? 1.35 : p.age >= 30 ? 1.15 : 0.95;
     const ironMult = hasBadge(p, 'ironMan') ? 0.65 : 1.0;
-    const prob = 0.0028 * minFactor * durFactor * ageFactor * trainingMult * ironMult * loadMgmtMult;
+    const prob = 0.0165 * minFactor * durFactor * ageFactor * trainingMult * ironMult * loadMgmtMult;
 
     if (rng.chance(prob)) {
       const r = rng.next();
-      const tier: InjuryTier = r < 0.53 ? 1 : r < 0.84 ? 2 : r < 0.97 ? 3 : 4;
+      const tier: InjuryTier = r < 0.64 ? 1 : r < 0.89 ? 2 : r < 0.98 ? 3 : 4;
       const meta = INJURY_TIER_META[tier];
       const days = rng.int(meta.minDays, meta.maxDays);
       const name = rng.pick(meta.names);

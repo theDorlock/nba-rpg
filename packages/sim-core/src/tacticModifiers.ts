@@ -8,7 +8,16 @@ import type {
   TeamReboundFocus,
 } from './types';
 
-export type SimShotZone = 'rim' | 'mid' | 'three' | 'post';
+export type SimShotZone = 'rim' | 'floater' | 'mid' | 'post' | 'three' | 'corner3' | 'top3';
+
+export interface RosterTacticProfile {
+  avgPerimDef: number;
+  maxIntDef: number;
+  avgSpeed: number;
+  avgReb: number;
+  avgThree: number;
+  avgBallSec: number;
+}
 
 export interface TacticImpact {
   rimFgMod: number;
@@ -23,6 +32,44 @@ export interface TacticImpact {
   astProbMod: number;
   staminaDrainMult: number;
   pacePossDelta: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+/** Shared Chemistry FG% modifier used IDENTICALLY by both 2D CoachMatchEngine and QuickMatchSim */
+export function computeSharedChemistryFgMod(chemistry: number): number {
+  return ((clamp(chemistry, 0, 100) - 75) / 100) * 0.055; // -4.1% at 0, 0% at 75, +1.4% at 100
+}
+
+/** Shared Chemistry Turnover modifier (high-chemistry teams commit fewer sloppy passes) */
+export function computeSharedChemistryTovMod(chemistry: number): number {
+  return -((clamp(chemistry, 0, 100) - 75) / 100) * 0.022;
+}
+
+/** Extracts roster defensive/offensive profile from an active 5-man lineup or top rotation */
+export function buildRosterTacticProfile(players: Player[]): RosterTacticProfile {
+  const sample = players.length > 5 ? [...players].sort((a, b) => b.ovr - a.ovr).slice(0, 5) : players;
+  const n = Math.max(1, sample.length);
+  const avg = (fn: (p: Player) => number) => sample.reduce((s, p) => s + fn(p), 0) / n;
+  return {
+    avgPerimDef: avg((p) => p.stats.perimeterDefense),
+    maxIntDef: sample.length > 0 ? Math.max(...sample.map((p) => p.stats.interiorDefense)) : 74,
+    avgSpeed: avg((p) => p.stats.speed),
+    avgReb: avg((p) => p.stats.rebounding),
+    avgThree: avg((p) => (p.stats.topThree + p.stats.cornerThree) / 2),
+    avgBallSec: avg((p) => (p.stats.ballHandle + p.stats.passAccuracy + p.stats.offensiveIQ) / 3),
+  };
+}
+
+/** Maps a unified TacticImpact onto any shot zone used by QuickSim or Live 2D CoachMatchEngine */
+export function zoneFgModFor(impact: TacticImpact, zone: SimShotZone): number {
+  if (zone === 'rim') return impact.rimFgMod;
+  if (zone === 'floater') return impact.rimFgMod * 0.65 + impact.midFgMod * 0.35;
+  if (zone === 'post') return impact.postFgMod;
+  if (zone === 'mid') return impact.midFgMod;
+  return impact.threeFgMod; // three | corner3 | top3
 }
 
 /**
@@ -82,18 +129,30 @@ export function deriveTeamTactics(roster: Player[], coach?: Coach): CoachTactics
 }
 
 /**
- * Unified Rock-Paper-Scissors Tactical Modifier Core shared between QuickMatchSim & CoachMatchEngine.
- * Guarantees EVERY scheme has authentic NBA pros AND cons (zero risk-free cheese buffs!).
+ * Unified, Roster-Fit Rock-Paper-Scissors Tactical Core shared IDENTICALLY by
+ * BOTH Live 2D CoachMatchEngine AND QuickMatchSim!
+ *
+ * Key Game Design Rules:
+ *  - Every scheme's payoff depends on ROSTER FIT (slow bigs get burned in Switch; no rim protector weakens Drop).
+ *  - ZERO universally dominant defense (Switch loses to mismatch ISO/Post & gets burned if perimDef is weak).
+ *  - Press & Crash Glass are real situational weapons (not trap options and not free cheese).
  */
 export function computeTacticImpact(
   offTactics: CoachTactics | undefined,
   defTactics: CoachTactics | undefined,
+  offProfile?: RosterTacticProfile,
+  defProfile?: RosterTacticProfile,
 ): TacticImpact {
   const offSys = offTactics?.offenseSystem ?? 'pnr_heavy';
   const offPace = offTactics?.pace ?? 'balanced';
   const offReb = offTactics?.reboundFocus ?? 'balanced';
   const defScheme = defTactics?.defenseScheme ?? 'man';
   const defReb = defTactics?.reboundFocus ?? 'balanced';
+
+  const defPerim = defProfile?.avgPerimDef ?? 75;
+  const defIntMax = defProfile?.maxIntDef ?? 80;
+  const offBallSec = offProfile?.avgBallSec ?? 76;
+  const offRebAvg = offProfile?.avgReb ?? 70;
 
   let rimFgMod = 0;
   let midFgMod = 0;
@@ -111,10 +170,10 @@ export function computeTacticImpact(
   // === OFFENSE SYSTEM TRADE-OFFS ===
   switch (offSys) {
     case 'pnr_heavy':
-      rimFgMod += 0.018;
-      defFoulMod += 0.022; // PnR drives draw fouls
+      rimFgMod += 0.016;
+      defFoulMod += 0.022;
       astProbMod += 0.04;
-      tovMod += 0.008; // Ball-screen traffic turnover risk
+      tovMod += 0.008;
       break;
     case 'five_out':
       threeFgMod += 0.014;
@@ -125,7 +184,7 @@ export function computeTacticImpact(
       threeFgMod += 0.012;
       midFgMod += 0.012;
       astProbMod += 0.10;
-      tovMod += 0.01; // Extra pass risk
+      tovMod += 0.01;
       break;
     case 'post_up':
       postFgMod += 0.024;
@@ -136,7 +195,7 @@ export function computeTacticImpact(
     case 'iso_star':
       midFgMod += 0.016;
       defFoulMod += 0.025;
-      tovMod -= 0.012; // Lower team passing turnovers
+      tovMod -= 0.012;
       astProbMod -= 0.12;
       break;
   }
@@ -146,58 +205,70 @@ export function computeTacticImpact(
     pacePossDelta += 3.5;
     tovMod += 0.016;
     rimFgMod += 0.012;
-    staminaDrainMult *= 1.16;
+    staminaDrainMult *= 1.15;
   } else if (offPace === 'slow') {
     pacePossDelta -= 3.5;
     tovMod -= 0.012;
     staminaDrainMult *= 0.9;
   }
 
-  // === DEFENSE SCHEME TRADE-OFFS (NO FREE BUFFS!) ===
+  // === ROSTER-AWARE DEFENSE SCHEME TRADE-OFFS ===
   if (defScheme === 'zone_23') {
-    rimFgMod -= 0.055;
-    postFgMod -= 0.045;
-    threeFgMod += 0.038; // Zone gives up open 3s
-    offRebMod += 0.04; // Harder to box out in Zone
+    const paintScale = clamp((defIntMax - 70) / 14, 0.55, 1.2);
+    rimFgMod -= 0.056 * paintScale;
+    postFgMod -= 0.046 * paintScale;
+    threeFgMod += 0.042; // Zone always gives up perimeter 3s
+    offRebMod += 0.045; // Harder to box out in Zone
   } else if (defScheme === 'drop') {
-    rimFgMod -= 0.052;
-    blkMod += 0.03;
-    midFgMod += 0.042; // Drop concedes pull-up midrange & floaters!
-    threeFgMod += 0.012;
+    // Drop coverage scales strongly with an elite rim protector (maxIntDef >= 82)!
+    const dropScale = clamp((defIntMax - 72) / 13, 0.4, 1.25);
+    rimFgMod -= 0.056 * dropScale;
+    blkMod += 0.032 * dropScale;
+    midFgMod += 0.044; // Pull-up midrange & floaters punish Drop!
+    threeFgMod += 0.014;
   } else if (defScheme === 'switch') {
-    // Shuts down PnR & perimeter spacing, but concedes post/ISO mismatches!
-    threeFgMod -= 0.02;
-    if (offSys === 'pnr_heavy') rimFgMod -= 0.032;
-    if (offSys === 'post_up' || offSys === 'iso_star') {
-      postFgMod += 0.042;
-      midFgMod += 0.026;
+    // Switch ONLY shines with switchable wings/guards (avgPerimDef >= 75)!
+    // Slow/poor perimeter lineups get blown by on switches!
+    const switchFit = clamp((defPerim - 74) / 7, -1.0, 1.0); // -1 (bad fit) .. +1 (elite fit)
+    if (switchFit >= 0) {
+      threeFgMod -= 0.014 + switchFit * 0.012; // -1.4% to -2.6% 3P
+      if (offSys === 'pnr_heavy') rimFgMod -= 0.022 + switchFit * 0.014;
+      postFgMod += 0.034; // Mismatch bigs still punish switches!
+      midFgMod += 0.014; // Iso mismatches get midrange separation
     } else {
-      postFgMod += 0.025;
+      // Poor perimeter defense trying to switch -> burned by drives & mismatches!
+      const penalty = Math.abs(switchFit);
+      rimFgMod += 0.026 * penalty;
+      midFgMod += 0.020 * penalty;
+      postFgMod += 0.042;
+      threeFgMod -= 0.004;
     }
   } else if (defScheme === 'press') {
-    // Forces turnovers, BUT risks defensive fouls, open-floor layups & heavy fatigue!
-    tovMod += 0.036;
-    defFoulMod += 0.055;
-    rimFgMod += 0.052;
-    threeFgMod += 0.025;
+    // Situational weapon: destroys sloppy ball-handlers (low avgBallSec), gets burned by disciplined teams!
+    const handlerPunish = clamp((78 - offBallSec) / 10, -0.4, 1.0);
+    tovMod += 0.042 + handlerPunish * 0.022; // +3.3% vs elite handlers, +6.4% vs sloppy teams!
+    defFoulMod += 0.046;
+    rimFgMod += 0.038 - handlerPunish * 0.01;
+    threeFgMod += 0.018;
     pacePossDelta += 2.5;
+    staminaDrainMult *= 1.32;
   }
 
   // === REBOUND / TRANSITION TRADE-OFFS ===
+  const rebFit = clamp((offRebAvg - 68) / 10, 0.7, 1.25);
   if (offReb === 'crash_glass') {
-    offRebMod += 0.036;
+    offRebMod += 0.038 * rebFit;
   } else if (offReb === 'protect_transition') {
     offRebMod -= 0.03;
   }
-  // If DEFENDING team crashed the offensive glass on their own possessions, offense punishes them in transition!
   if (defReb === 'crash_glass') {
-    oppTransitionFgMod += 0.04;
-    rimFgMod += 0.038;
-    threeFgMod += 0.018;
+    oppTransitionFgMod += 0.036;
+    rimFgMod += 0.028;
+    threeFgMod += 0.012;
   } else if (defReb === 'protect_transition') {
-    oppTransitionFgMod -= 0.028;
-    rimFgMod -= 0.018;
-    threeFgMod -= 0.008;
+    oppTransitionFgMod -= 0.024;
+    rimFgMod -= 0.014;
+    threeFgMod -= 0.006;
   }
 
   return {

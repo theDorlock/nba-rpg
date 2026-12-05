@@ -14,7 +14,14 @@ import { BUILTIN_CUSTOM_PLAYS } from './customPlays';
 import { getEffectiveComposites, hasBadge } from './ratings';
 import { SeededRng } from './rng';
 import { computeTeamDefensiveTargets, getZone23Anchors, stepDotSteering } from './steering';
-import { deriveTeamTactics } from './tacticModifiers';
+import {
+  buildRosterTacticProfile,
+  computeSharedChemistryFgMod,
+  computeSharedChemistryTovMod,
+  computeTacticImpact,
+  deriveTeamTactics,
+  zoneFgModFor,
+} from './tacticModifiers';
 import type {
   AssistantTip,
   BallState,
@@ -177,7 +184,10 @@ export class CoachMatchEngine {
   private activeTalkBonus: TimeoutTalkType | null = null;
 
   private queuedCustomPlay: CustomPlay | null = null;
+  private queuedCustomIsAto = false;
   private manualPlayCalls = new Map<string, number>();
+  private recentManualCallPossessions: number[] = [];
+  private observedUserPnrCount = 0;
   private homeQuarterFouls = 0;
   private awayQuarterFouls = 0;
   private pendingSubs: Array<{ outId: string; inId: string }> = [];
@@ -521,6 +531,7 @@ export class CoachMatchEngine {
 
   public callCustomPlay(play: CustomPlay): void {
     this.queuedCustomPlay = play;
+    this.queuedCustomIsAto = false;
     this.pushFeed(
       'coach',
       `📐 ÖZEL SET ÇAĞRILDI: "${play.name}" — sıradaki hücumda sahada uygulanacak!`,
@@ -584,6 +595,7 @@ export class CoachMatchEngine {
 
     if (atoPlay) {
       this.queuedCustomPlay = atoPlay;
+      this.queuedCustomIsAto = true;
       this.pushFeed('coach', `📐 MOLA SONRASI SET (ATO): "${atoPlay.name}" çizildi!`, this.config.userSide, true);
     }
 
@@ -1611,11 +1623,31 @@ export class CoachMatchEngine {
 
       if (bestOpenSlot >= 0 && bestOpenDot) {
         const visionProb = clamp(
-          0.26 + (shooter.stats.passVision / 100) * 0.44 + (plan.isDoubleTeamed ? 0.24 : 0),
-          0.25,
-          0.86,
+          0.26 + (shooter.stats.passVision / 100) * 0.42 + (plan.isDoubleTeamed ? 0.16 : 0),
+          0.24,
+          0.80,
         );
         if (this.rng.chance(visionProb)) {
+          // Passing out of a live Double-Team carries real trap deflection/steal risk!
+          if (plan.isDoubleTeamed) {
+            const trapDeflectProb = clamp(
+              0.14 - ((shooter.stats.passAccuracy + shooter.stats.passVision) / 200) * 0.08,
+              0.04,
+              0.13,
+            );
+            if (this.rng.chance(trapDeflectProb)) {
+              plan.outcome = 'turnover';
+              plan.isSteal = true;
+              plan.isBlock = false;
+              plan.isAndOne = false;
+              plan.points = 0;
+              plan.ftResults = [];
+              plan.defenderSlot = initialDef.defSlot;
+              this.calloutText = '🔒 SIKIŞTIRMADAN TOP ÇALMA!';
+              this.calloutSide = plan.offenseSide === 'home' ? 'away' : 'home';
+              return;
+            }
+          }
           // Execute live Read-and-React pass to the wide-open teammate!
           this.fadingPasses.push({
             fromX: shooterDot.x,
@@ -1666,7 +1698,7 @@ export class CoachMatchEngine {
     let contestMod = 0;
     if (finalDef.dist >= 6.2 && !plan.isDoubleTeamed) {
       plan.shotQuality = 'open';
-      contestMod = 0.048;
+      contestMod = 0.038;
     } else if (finalDef.dist <= 3.7 || plan.isDoubleTeamed) {
       plan.shotQuality = 'heavy';
       contestMod = -0.062;
@@ -1693,7 +1725,7 @@ export class CoachMatchEngine {
     else if (resolvedZone === 'corner3') baseMake = 0.35 + (sComp.threePt - dComp.perimeterDef) * 0.2;
     else baseMake = 0.32 + (sComp.threePt - dComp.perimeterDef) * 0.2;
 
-    const readReactBonus = plan.isReadReact ? 0.03 : 0;
+    const readReactBonus = plan.isReadReact ? 0.015 : 0;
     const makeProb = clamp(baseMake + plan.baseTacticalMod + contestMod + readReactBonus, 0.14, 0.84);
     const foulProb = clamp(
       (isThree ? 0.025 : 0.195) +
@@ -1926,16 +1958,21 @@ export class CoachMatchEngine {
       );
     }
 
-    // 3b. Target scorching user star with real AI Stopper & AI Double-Team!
+    // 3b. Target scorching user star with smart AI Stopper & selective AI Double-Team!
+    // If user's teammates are torching 3s (>=39% on 10+ 3PA), AI calls off the trap & uses single Stopper!
+    const user3PctLive = userStats.tpa >= 10 ? userStats.tpm / userStats.tpa : 0.34;
+    const shootersPunishingTrap = user3PctLive >= 0.39 && userStats.tpa >= 10;
+
     const hotThreat = [...userOnCourt]
       .map((p) => ({ p, b: this.boxMap.get(p.id)! }))
       .sort((a, b) => b.b.pts - a.b.pts || b.p.ovr - a.p.ovr)[0];
 
     const shouldDouble =
+      !shootersPunishingTrap &&
       hotThreat &&
       (hotThreat.b.hotCold === 'hot' ||
-        hotThreat.b.pts >= 24 ||
-        (this.quarter >= 4 && this.clockSec <= 300 && hotThreat.b.pts >= 18 && hotThreat.p.ovr >= 88));
+        hotThreat.b.pts >= 26 ||
+        (this.quarter >= 4 && this.clockSec <= 260 && hotThreat.b.pts >= 20 && hotThreat.p.ovr >= 88));
 
     const prevDt = this.oppTactics.doubleTeamTargetId;
     if (shouldDouble && hotThreat) {
@@ -1954,6 +1991,14 @@ export class CoachMatchEngine {
         );
       }
     } else if (hotThreat && hotThreat.b.pts >= 16) {
+      if (prevDt && shootersPunishingTrap) {
+        this.pushFeed(
+          'coach',
+          `🧠 RAKİP ADAPTASYON: Üçlüklerle cezalandırılan Koç ${oppCoachName} ikili sıkıştırmayı bırakıp tekli Stopper savunmasına döndü!`,
+          oppSide,
+          true,
+        );
+      }
       this.oppTactics.doubleTeamTargetId = null;
       const bestDefender = [...oppOnCourt].sort(
         (a, b) => (b.stats.perimeterDefense + b.stats.defensiveIQ) - (a.stats.perimeterDefense + a.stats.defensiveIQ),
@@ -1974,6 +2019,10 @@ export class CoachMatchEngine {
     }
   }
 
+  /**
+   * Pure On-Court Observable Defense Adaptation (ZERO menu-peeking!):
+   * Reads ONLY real match box-score trends & observed on-court play frequency — never userTactics dropdowns!
+   */
   private chooseAdaptiveOppDefense(
     userStats: TeamMatchStats,
     oppOnCourt: Player[],
@@ -1985,28 +2034,24 @@ export class CoachMatchEngine {
     }
 
     const user3Pct = userStats.tpa >= 8 ? userStats.tpm / userStats.tpa : 0.34;
+    const threeShare = userStats.fga >= 12 ? userStats.tpa / userStats.fga : 0.35;
     const hasRimProtector = oppOnCourt.some((p) => p.stats.interiorDefense >= 82 || p.stats.block >= 80);
     const avgPerimDef = oppOnCourt.reduce((s, p) => s + p.stats.perimeterDefense, 0) / Math.max(1, oppOnCourt.length);
 
-    // If user is torching 3s, immediately abandon Zone!
-    if (user3Pct >= 0.41 && userStats.tpa >= 9) {
-      return avgPerimDef >= 76 ? 'switch' : 'man';
+    // 1. User is torching 3s or shooting heavy perimeter volume -> run them off the arc!
+    if ((user3Pct >= 0.40 && userStats.tpa >= 9) || (threeShare >= 0.48 && userStats.fga >= 16)) {
+      return avgPerimDef >= 75.5 ? 'switch' : 'man';
     }
-    // If user is dominating the paint, clamp the rim with Drop or 2-3 Zone!
+    // 2. User is dominating the paint -> pack the rim with Drop or 2-3 Zone!
     if (userStats.paintPts >= 20 && userStats.paintPts > userStats.tpm * 3 + 8) {
       return hasRimProtector ? 'drop' : 'zone_23';
     }
-    // If user is running heavy PnR, deploy Switch or Drop!
-    if (this.userTactics.offenseSystem === 'pnr_heavy') {
-      return avgPerimDef >= 76 ? 'switch' : hasRimProtector ? 'drop' : 'man';
+    // 3. Observed heavy PnR / Ball-Screen actions on the floor -> counter with Switch or Drop!
+    if (this.observedUserPnrCount >= 5) {
+      return avgPerimDef >= 75.5 ? 'switch' : hasRimProtector ? 'drop' : 'man';
     }
-    if (this.userTactics.offenseSystem === 'five_out') {
-      return 'switch';
-    }
-    if (this.userTactics.offenseSystem === 'post_up') {
-      return hasRimProtector ? 'drop' : 'zone_23';
-    }
-    return avgPerimDef >= 78 ? 'switch' : 'man';
+    // 4. Default to AI coach's own roster-fit base defense (never peeking at user's menu!)
+    return avgPerimDef >= 77 ? 'switch' : hasRimProtector ? 'drop' : 'man';
   }
 
   private buildNextPossessionPlan(): PlannedCoachPossession {
@@ -2037,8 +2082,12 @@ export class CoachMatchEngine {
     const defense: DefenseScheme = defTactics.defenseScheme;
 
     const isManualCustom = Boolean(isUserOff && this.queuedCustomPlay);
+    const isManualAto = Boolean(isManualCustom && this.queuedCustomIsAto);
     let customPlay: CustomPlay | null = isManualCustom ? this.queuedCustomPlay : null;
-    if (isManualCustom) this.queuedCustomPlay = null;
+    if (isManualCustom) {
+      this.queuedCustomPlay = null;
+      this.queuedCustomIsAto = false;
+    }
 
     // AI Press-Breaker response: if user presses AI, AI specifically looks for Press Breaker sets!
     const aiRunningPressBreaker = !isUserOff && defense === 'press';
@@ -2352,9 +2401,8 @@ export class CoachMatchEngine {
       }
     }
 
-    // === ROCK-PAPER-SCISSORS COACHING MODIFIERS (ZERO FAKE DEPTH!) ===
+    // === TRUE UNIFIED TACTIC CORE (2D <-> QuickSim IDENTICAL MATH!) ===
     const isThree = shotZone === 'corner3' || shotZone === 'top3';
-    const isInside = shotZone === 'rim' || shotZone === 'floater' || shotZone === 'post';
     const isPnRAction =
       play === 'pnr' ||
       play === 'side_pnr' ||
@@ -2362,46 +2410,58 @@ export class CoachMatchEngine {
       play === 'dho_weave' ||
       customPlay?.category === 'PnR & Ball-Screen';
 
-    let tacticalMod = 0;
+    if (isUserOff && isPnRAction) {
+      this.observedUserPnrCount++;
+    }
+
+    const offProfile = buildRosterTacticProfile(offenseOrder);
+    const defProfile = buildRosterTacticProfile(defenseOrder);
+    const sharedImpact = computeTacticImpact(offTactics, defTactics, offProfile, defProfile);
+
+    let tacticalMod = zoneFgModFor(sharedImpact, shotZone);
+    if (defense === 'press' && aiRunningPressBreaker) {
+      tacticalMod += 0.015;
+    }
+
     let manualPlayOverused = false;
     if (customPlay) {
       if (isManualCustom) {
-        const prevCalls = this.manualPlayCalls.get(customPlay.id) ?? 0;
-        const callNum = prevCalls + 1;
-        this.manualPlayCalls.set(customPlay.id, callNum);
-        if (callNum <= 2) {
-          tacticalMod += 0.045;
-          if (customPlay.counters?.includes(defense)) tacticalMod += 0.055;
-        } else if (callNum === 3) {
-          tacticalMod += 0.015;
-          if (customPlay.counters?.includes(defense)) tacticalMod += 0.02;
-        } else {
-          // Defense has scouted & memorized the repeated set!
-          tacticalMod -= 0.045;
+        // GLOBAL Manual-Play Rhythm Budget (closes 32-play cycling cheese!)
+        const prevCallsSame = this.manualPlayCalls.get(customPlay.id) ?? 0;
+        const callNumSame = prevCallsSame + 1;
+        this.manualPlayCalls.set(customPlay.id, callNumSame);
+
+        // Keep only manual calls within the last 10 possessions
+        this.recentManualCallPossessions = this.recentManualCallPossessions.filter(
+          (pIdx) => this.possessionCount - pIdx <= 10,
+        );
+        const recentGlobalCalls = this.recentManualCallPossessions.length;
+        this.recentManualCallPossessions.push(this.possessionCount);
+
+        const countersDef = Boolean(customPlay.counters?.includes(defense));
+
+        if (isManualAto) {
+          // True After-Timeout (ATO) drawn play gets real coaching execution lift!
+          tacticalMod += 0.042 + (countersDef ? 0.035 : 0);
+        } else if (callNumSame >= 4 || recentGlobalCalls >= 4) {
+          // Cycling plays non-stop OR spamming the same play makes the offense predictable!
+          tacticalMod -= 0.032;
           manualPlayOverused = true;
+        } else if (recentGlobalCalls <= 1 && callNumSame <= 2) {
+          // Well-timed situational play call (at most ~1 per 5-6 possessions)
+          tacticalMod += 0.022 + (countersDef ? 0.032 : 0);
+        } else {
+          // Calling plays every couple possessions: NO free FG% boost, only counter fit!
+          tacticalMod += countersDef ? 0.018 : 0;
         }
       } else if (customPlay.counters?.includes(defense)) {
-        tacticalMod += 0.038;
+        tacticalMod += 0.028;
       }
     }
 
-    if (defense === 'zone_23') {
-      tacticalMod += isInside ? -0.095 : isThree ? 0.065 : 0;
-    } else if (defense === 'drop') {
-      tacticalMod += shotZone === 'rim' ? -0.08 : shotZone === 'mid' ? 0.06 : 0;
-    } else if (defense === 'switch') {
-      // Switch genuinely shuts down ALL PnR & Ball-Screen plays (including custom/32-playbook PnRs!)
-      // Trade-off: Bigs / ISO stars punish mismatches inside!
-      if (isPnRAction) tacticalMod -= 0.058;
-      else if (shotZone === 'post' || offTactics.offenseSystem === 'iso_star') tacticalMod += 0.045;
-    } else if (defense === 'press') {
-      // Press trade-off: when offense breaks the press, they get high-percentage open looks!
-      tacticalMod += aiRunningPressBreaker ? 0.078 : 0.068;
-    }
-
-    if (defTactics.doubleTeamTargetId) {
-      if (isDoubleTeamed) tacticalMod -= 0.135;
-      else if (isThree) tacticalMod += 0.07;
+    // Double-Team suppresses trapped star (open teammates already get real 2D distance bonus in resolveLiveReadAndReact — ZERO double-stacking!)
+    if (defTactics.doubleTeamTargetId && isDoubleTeamed) {
+      tacticalMod -= 0.135;
     }
 
     // Stopper defender lockdown impact!
@@ -2418,20 +2478,20 @@ export class CoachMatchEngine {
     if (sBox.hotCold === 'hot') tacticalMod += 0.05;
     if (sBox.hotCold === 'cold') tacticalMod -= 0.042;
     if (this.talkBonusPossessions > 0) {
-      if (isUserOff && (this.activeTalkBonus === 'calm' || this.activeTalkBonus === 'feed_star')) tacticalMod += 0.045;
-      if (isUserDef && this.activeTalkBonus === 'defense_intensity') tacticalMod -= 0.055;
+      if (isUserOff && (this.activeTalkBonus === 'calm' || this.activeTalkBonus === 'feed_star')) tacticalMod += 0.042;
+      if (isUserDef && this.activeTalkBonus === 'defense_intensity') tacticalMod -= 0.05;
     }
 
-    // REAL Home-Court Advantage, Team Chemistry & Player Morale (2D <-> QuickSim parity!)
+    // REAL Home-Court Advantage, SHARED Chemistry & Player Morale (2D <-> QuickSim exact parity!)
     const homeEdge = offSide === 'home' ? 0.014 : -0.01;
     const teamChem = offSide === 'home' ? (this.config.homeChemistry ?? 75) : (this.config.awayChemistry ?? 75);
-    const chemDelta = (clamp(teamChem, 0, 100) - 75) / 100; // -0.75 .. +0.25
-    const chemMod = chemDelta * 0.055;
+    const chemMod = computeSharedChemistryFgMod(teamChem);
+    const chemTovMod = computeSharedChemistryTovMod(teamChem);
     const shooterMorale = this.config.playerMoraleMap?.[shooter.id] ?? 75;
     const moraleMod = ((clamp(shooterMorale, 0, 100) - 75) / 100) * 0.045;
 
-    const transitionPenalty = play === 'fast_break' && defTactics.reboundFocus === 'crash_glass' ? 0.055 : 0;
-    const baseTacticalMod = tacticalMod + transitionPenalty + homeEdge + chemMod + moraleMod;
+    const transitionMod = play === 'fast_break' ? sharedImpact.oppTransitionFgMod : 0;
+    const baseTacticalMod = tacticalMod + transitionMod + homeEdge + chemMod + moraleMod;
 
     const shotQuality: 'open' | 'contested' | 'heavy' =
       isDoubleTeamed || baseTacticalMod <= -0.06 ? 'heavy' : baseTacticalMod >= 0.04 ? 'open' : 'contested';
@@ -2439,12 +2499,12 @@ export class CoachMatchEngine {
     const tovProb = clamp(
       0.122 +
         (teamSteal - sComp.ballSecurity) * 0.14 +
-        (defense === 'press' ? (aiRunningPressBreaker ? 0.022 : 0.042) : 0) +
+        sharedImpact.tovMod -
+        (defense === 'press' && aiRunningPressBreaker ? 0.016 : 0) +
         (isDoubleTeamed ? 0.065 : 0) +
         (isStopperMatchup ? 0.025 : 0) -
-        momNorm * 0.015 -
-        chemDelta * 0.025 +
-        (offTactics.pace === 'fast' ? 0.022 : 0),
+        momNorm * 0.015 +
+        chemTovMod,
       0.06,
       0.30,
     );
@@ -2505,7 +2565,7 @@ export class CoachMatchEngine {
       }
     } else {
       const foulProb = clamp(
-        (isThree ? 0.025 : 0.195) + (sComp.foulDraw - 0.68) * 0.12 + (defense === 'press' ? 0.065 : 0),
+        (isThree ? 0.025 : 0.195) + (sComp.foulDraw - 0.68) * 0.12 + sharedImpact.defFoulMod,
         0.015,
         0.34,
       );
@@ -2519,7 +2579,7 @@ export class CoachMatchEngine {
       else baseMake = 0.32 + (sComp.threePt - dComp.perimeterDef) * 0.2;
 
       const makeProb = clamp(baseMake + baseTacticalMod, 0.14, 0.84);
-      const blockProb = isThree ? 0.008 : clamp(0.055 + (teamInteriorDef - 0.65) * 0.13 + (defense === 'drop' ? 0.04 : 0), 0.02, 0.2);
+      const blockProb = isThree ? 0.008 : clamp(0.055 + (teamInteriorDef - 0.65) * 0.13 + sharedImpact.blkMod, 0.02, 0.2);
 
       if (this.rng.chance(foulProb)) {
         if (this.rng.chance(makeProb * 0.34)) {
@@ -2548,10 +2608,8 @@ export class CoachMatchEngine {
     let offRebound = false;
     let rebounderId = defenseOrder[4]?.id ?? defenseOrder[0].id;
     if (needsReb) {
-      let oRebRate = defense === 'zone_23' ? 0.28 : 0.22;
-      if (offTactics.reboundFocus === 'crash_glass') oRebRate += 0.085;
-      else if (offTactics.reboundFocus === 'protect_transition') oRebRate -= 0.08;
-      offRebound = this.rng.chance(clamp(oRebRate, 0.08, 0.40));
+      const oRebRate = clamp(0.23 + sharedImpact.offRebMod, 0.12, 0.36);
+      offRebound = this.rng.chance(oRebRate);
       const rebPool = offRebound ? offenseOrder : defenseOrder;
       const rebComps = offRebound ? offComps : defComps;
       rebounderId = this.rng.weightedPick(rebPool, rebComps.map((c) => Math.pow(c.rebounding, 2.2))).id;
