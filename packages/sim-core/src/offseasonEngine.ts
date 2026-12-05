@@ -997,9 +997,11 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
   const nextYear = cur.seasonYear + 1;
   const rng = new SeededRng(cur.seed + nextYear * 10007);
 
-  // Ensure every team has at least 12 players by filling from remaining FAs on Vet Min
+  // Ensure every team has at least 12 players (fill from remaining FAs first, then emergency G-League call-ups!)
   const nextPlayers = [...cur.players];
   let remainingFAs = [...cur.freeAgents].sort((a, b) => b.ovr - a.ovr);
+  const emergencyPositions: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+  let callupSeq = 1;
   for (const t of cur.teams) {
     let count = nextPlayers.filter((p) => p.teamId === t.id).length;
     while (count < NBA_CBA.MIN_ROSTER && remainingFAs.length > 0) {
@@ -1011,6 +1013,33 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
         contractExp: nextYear + 1,
         morale: 75,
         yearsWithTeam: 0,
+      });
+      count++;
+    }
+    while (count < NBA_CBA.MIN_ROSTER) {
+      const pos = emergencyPositions[count % emergencyPositions.length];
+      const hBase = pos === 'PG' ? 74 : pos === 'SG' ? 77 : pos === 'SF' ? 79 : pos === 'PF' ? 81 : 84;
+      const wBase = pos === 'PG' ? 190 : pos === 'SG' ? 205 : pos === 'SF' ? 220 : pos === 'PF' ? 236 : 250;
+      const callupProspect: DraftProspectItem = {
+        id: `gleague-${nextYear}-${t.id}-${callupSeq}`,
+        name: `${rng.pick(PROC_FIRST_NAMES)} ${rng.pick(PROC_LAST_NAMES)}`,
+        pos,
+        draftYear: nextYear,
+        age: rng.int(22, 27),
+        heightIn: hBase + rng.int(-1, 2),
+        weightLbs: wBase + rng.int(-10, 10),
+        ovr: rng.int(67, 71),
+        potential: rng.int(72, 77),
+        college: 'NBA G League',
+        archetypeLabel: 'G-League Çağrısı',
+      };
+      const callup = buildPlayerFromProspect(callupProspect, t.id, 58, cur.seasonYear, rng);
+      nextPlayers.push({
+        ...callup,
+        id: `gleague-${nextYear}-${t.id}-${callupSeq++}`,
+        salaryM: NBA_CBA.VET_MIN_M,
+        contractExp: nextYear + 1,
+        morale: 76,
       });
       count++;
     }
@@ -1055,6 +1084,12 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
 
   const userRosterIds = new Set(nextPlayers.filter((p) => p.teamId === cur.userTeamId).map((p) => p.id));
   const cleanedStarters = cur.customStarterIds.filter((id) => userRosterIds.has(id));
+  const cleanedMinutesMap: Record<string, number> = {};
+  if (cur.customMinutesMap) {
+    for (const [pid, mins] of Object.entries(cur.customMinutesMap)) {
+      if (userRosterIds.has(pid)) cleanedMinutesMap[pid] = mins;
+    }
+  }
 
   const seasonLabel = `${nextYear}-${String((nextYear + 1) % 100).padStart(2, '0')}`;
   const news = [
@@ -1097,6 +1132,8 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
     trainingDaysByFocus: {},
     userDeadCapM: 0,
     customStarterIds: cleanedStarters,
+    customMinutesMap: cleanedMinutesMap,
+    inbox: [],
     news,
     seed: rng.int(1, 0x7fffffff),
     updatedAt: Date.now(),

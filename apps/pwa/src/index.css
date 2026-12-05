@@ -2809,3 +2809,90 @@ body,
   opacity: 0.38;
   cursor: not-allowed;
 }
+
+/* === Paket 5: FM GM Inbox, Nav Unread Badge, 240-Min Rotation & B2B Load Management === */
+.fr-nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-orange);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.fr-inbox-card {
+  border-color: rgba(249, 115, 22, 0.35);
+}
+
+.fr-inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fr-inbox-item {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent-orange);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fr-inbox-item.kind-trade_offer {
+  border-left-color: var(--accent-sky);
+}
+
+.fr-inbox-item.kind-morale_talk {
+  border-left-color: var(--accent-gold);
+}
+
+.fr-inbox-item.kind-injury_dilemma {
+  border-left-color: var(--accent-red);
+}
+
+.fr-inbox-item.resolved {
+  border-left-color: var(--accent-green);
+  opacity: 0.72;
+  padding: 7px 10px;
+}
+
+.fr-inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.fr-min-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 102px;
+}
+
+.fr-min-ctrl input[type='range'] {
+  width: 72px;
+  accent-color: var(--accent-orange);
+  cursor: pointer;
+}
+
+.fr-load-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: rgba(250, 204, 21, 0.06);
+  border: 1px solid rgba(250, 204, 21, 0.25);
+  border-radius: 9px;
+  padding: 9px 12px;
+}

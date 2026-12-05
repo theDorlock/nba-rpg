@@ -9,6 +9,7 @@ import {
   canTradeNow,
   evaluateTradeProposal,
   executeTradeOnState,
+  findTradeBlockOffers,
 } from './tradeEngine';
 import {
   INJURY_TIER_META,
@@ -18,6 +19,7 @@ import {
   type FranchisePlayer,
   type FranchiseState,
   type FranchiseSummaryMeta,
+  type GmInboxItem,
   type LeagueNewsItem,
   type PlayerSeasonStats,
   type PlayInBracket,
@@ -81,6 +83,29 @@ function pickDefaultStarterIds(players: FranchisePlayer[], teamId: string): stri
     if (!chosen.includes(p)) chosen.push(p);
   }
   return chosen.map((p) => p.id);
+}
+
+/** Builds a clean 240-minute default rotation map (starters 35..30, top 5 bench 22..9, rest 0) */
+export function buildDefaultMinutesMap(
+  players: FranchisePlayer[],
+  teamId: string,
+  starterIds: string[],
+): Record<string, number> {
+  const roster = players.filter((p) => p.teamId === teamId).sort((a, b) => b.ovr - a.ovr);
+  const starterSet = new Set(starterIds);
+  const starters = roster.filter((p) => starterSet.has(p.id)).sort((a, b) => b.ovr - a.ovr);
+  const bench = roster.filter((p) => !starterSet.has(p.id)).sort((a, b) => b.ovr - a.ovr);
+
+  const starterTarget = [35, 34, 33, 31, 30];
+  const benchTarget = [22, 18, 15, 13, 9];
+  const map: Record<string, number> = {};
+  starters.forEach((p, i) => {
+    map[p.id] = starterTarget[i] ?? 28;
+  });
+  bench.forEach((p, i) => {
+    map[p.id] = benchTarget[i] ?? 0;
+  });
+  return map;
 }
 
 /** Creates a brand-new persistent 82-game Franchise Career for any of the 30 NBA teams */
@@ -169,6 +194,9 @@ export function createNewFranchise(
 
   const tradeDeadlineDay = Math.min(NBA_CBA.TRADE_DEADLINE_DAY, Math.round(totalDays * 0.65));
 
+  const defaultStarterIds = pickDefaultStarterIds(players, userTeam.id);
+  const defaultMinutesMap = buildDefaultMinutesMap(players, userTeam.id, defaultStarterIds);
+
   const now = Date.now();
   return {
     id: `fr-${userTeam.id.toLowerCase()}-${now}`,
@@ -213,11 +241,14 @@ export function createNewFranchise(
         important: true,
       },
     ],
+    inbox: [],
     userTactics,
     trainingFocus: 'balanced',
     trainingDaysByFocus: {},
     userDeadCapM: 0,
-    customStarterIds: pickDefaultStarterIds(players, userTeam.id),
+    customStarterIds: defaultStarterIds,
+    customMinutesMap: defaultMinutesMap,
+    loadManagementB2B: false,
     remainingProspectPool: db.draftProspects.map((p) => ({ ...p })),
     seed,
   };
@@ -430,17 +461,27 @@ export function commitGameResult(
 
   // 4. Morale adjustments & 4-tier Post-Game Injury Roll
   const rng = new SeededRng(state.seed + game.day * 911 + box.homeScore * 17 + box.awayScore * 31);
+  const homeIsB2BManaged =
+    game.homeTeamId === state.userTeamId &&
+    Boolean(state.loadManagementB2B) &&
+    isTeamOnBackToBack(state, game.homeTeamId, game.day);
+  const awayIsB2BManaged =
+    game.awayTeamId === state.userTeamId &&
+    Boolean(state.loadManagementB2B) &&
+    isTeamOnBackToBack(state, game.awayTeamId, game.day);
   const homeInjuries = rollPostGameInjuries(
     state.players,
     box.homeBox,
     game.homeTeamId === state.userTeamId ? state.trainingFocus : 'balanced',
     rng,
+    homeIsB2BManaged,
   );
   const awayInjuries = rollPostGameInjuries(
     state.players,
     box.awayBox,
     game.awayTeamId === state.userTeamId ? state.trainingFocus : 'balanced',
     rng,
+    awayIsB2BManaged,
   );
   const newInjuryMap = new Map([...homeInjuries, ...awayInjuries].map((x) => [x.playerId, x.injury]));
   const playedMinMap = new Map<string, number>();
@@ -994,6 +1035,10 @@ export function simSingleScheduledGame(state: FranchiseState, gameId: string): F
     awayB2B: isTeamOnBackToBack(state, awayTeam.id, game.day),
     homeTrainingFocus: homeTeam.id === state.userTeamId ? state.trainingFocus : 'balanced',
     awayTrainingFocus: awayTeam.id === state.userTeamId ? state.trainingFocus : 'balanced',
+    homeMinutesMap: homeTeam.id === state.userTeamId ? state.customMinutesMap : undefined,
+    awayMinutesMap: awayTeam.id === state.userTeamId ? state.customMinutesMap : undefined,
+    homeLoadManagement: homeTeam.id === state.userTeamId ? Boolean(state.loadManagementB2B) : false,
+    awayLoadManagement: awayTeam.id === state.userTeamId ? Boolean(state.loadManagementB2B) : false,
     isPlayoff: game.stage !== 'regular',
   });
 
@@ -1038,10 +1083,244 @@ function maybeRunAiLeagueTrade(state: FranchiseState): FranchiseState {
 }
 
 /**
+ * FM-style GM Inbox Event Generator (Paket 5):
+ * Produces actionable decision cards so the user's career feels alive between matches:
+ *  - Unsolicited AI trade offers (1-click Accept/Decline)
+ *  - Unhappy benched star morale meetings
+ *  - Mild injury play-vs-rest medical dilemmas
+ *  - Trade Deadline 7-day warning
+ */
+function maybeGenerateInboxEvents(state: FranchiseState): FranchiseState {
+  if (state.phase !== 'regular_season') return state;
+  const existing = state.inbox ?? [];
+  const unresolvedCount = existing.filter((x) => !x.resolved).length;
+  if (unresolvedCount >= 4) return state; // Keep inbox tidy & meaningful
+
+  const day = state.currentDay;
+  const dateStr = formatSeasonDate(state.seasonYear, day);
+  const rng = new SeededRng(state.seed + state.seasonYear * 1301 + day * 317);
+  const added: GmInboxItem[] = [];
+
+  // 1. Trade Deadline 7-day Alert
+  if (day === Math.max(5, state.tradeDeadlineDay - 7) && !existing.some((x) => x.kind === 'deadline_alert')) {
+    added.push({
+      id: `inbox-deadline-${state.seasonYear}`,
+      day,
+      dateStr,
+      kind: 'deadline_alert',
+      title: '⏰ Takas Son Gününe 7 Gün Kaldı!',
+      body: `NBA Takas Son Günü (${formatSeasonDate(state.seasonYear, state.tradeDeadlineDay)}) yaklaşıyor. Kontratı bitecek oyuncularını ve Playoff/Draft stratejini Takas sekmesinden gözden geçir!`,
+    });
+  }
+
+  const userRoster = state.players.filter((p) => p.teamId === state.userTeamId).sort((a, b) => b.ovr - a.ovr);
+
+  // 2. Mild Injury Play-vs-Rest Dilemma (Tier 1 injury on a 78+ OVR player)
+  const mildInjured = userRoster.find(
+    (p) =>
+      p.ovr >= 78 &&
+      p.injury?.tier === 1 &&
+      p.injury.daysRemaining >= 1 &&
+      p.injury.daysRemaining <= 3 &&
+      !existing.some((x) => x.kind === 'injury_dilemma' && x.playerId === p.id && (!x.resolved || day - x.day < 20)),
+  );
+  if (mildInjured && added.length === 0) {
+    added.push({
+      id: `inbox-inj-${day}-${mildInjured.id}`,
+      day,
+      dateStr,
+      kind: 'injury_dilemma',
+      playerId: mildInjured.id,
+      title: `🏥 Sağlık Ekibi Kararı: ${mildInjured.name}`,
+      body: `${mildInjured.name} (${mildInjured.ovr} OVR) hafif "${mildInjured.injury!.name}" yaşıyor (${mildInjured.injury!.daysRemaining} gün). Sağlık ekibi dinlendirmeyi öneriyor, ancak iğneyle bu akşam sahaya çıkabilir.`,
+    });
+  }
+
+  // 3. Unhappy Quality Player Locker Room Meeting (morale <= 60)
+  const unhappy = userRoster.find(
+    (p) =>
+      !p.injury &&
+      p.ovr >= 77 &&
+      p.morale <= 60 &&
+      !existing.some((x) => x.kind === 'morale_talk' && x.playerId === p.id && (!x.resolved || day - x.day < 25)),
+  );
+  if (unhappy && added.length === 0) {
+    added.push({
+      id: `inbox-morale-${day}-${unhappy.id}`,
+      day,
+      dateStr,
+      kind: 'morale_talk',
+      playerId: unhappy.id,
+      title: `🗣️ Soyunma Odası Toplantısı: ${unhappy.name}`,
+      body: `${unhappy.name} (${unhappy.ovr} OVR • Moral: ${unhappy.morale}) rolünden ve aldığı dakikalardan memnun değil. GM odana gelip net bir söz istiyor.`,
+    });
+  }
+
+  // 4. Unsolicited AI GM Trade Offer (before deadline, every ~14 days)
+  const hasPendingTrade = existing.some((x) => x.kind === 'trade_offer' && !x.resolved);
+  const lastTradeOfferDay = existing.find((x) => x.kind === 'trade_offer')?.day ?? -20;
+  if (
+    added.length === 0 &&
+    !hasPendingTrade &&
+    canTradeNow(state).allowed &&
+    day >= 12 &&
+    day - lastTradeOfferDay >= 14 &&
+    rng.chance(0.24)
+  ) {
+    const tradeablePool = userRoster.slice(2, Math.min(10, userRoster.length));
+    if (tradeablePool.length > 0) {
+      const target = rng.pick(tradeablePool);
+      const offers = findTradeBlockOffers(state, state.userTeamId, target.id);
+      if (offers.length > 0) {
+        const best = offers[0];
+        const partnerTeam = state.teams.find((t) => t.id === best.partnerTeamId);
+        added.push({
+          id: `inbox-trade-${day}-${best.partnerTeamId}-${target.id}`,
+          day,
+          dateStr,
+          kind: 'trade_offer',
+          playerId: target.id,
+          title: `📞 ${partnerTeam?.abbrev ?? best.partnerTeamId} GM’inden Takas Teklifi!`,
+          body: `${best.partnerTeamName}, ${target.name} (${target.pos}, ${target.ovr} OVR, $${target.salaryM}M) karşılığında şu paketi önerdi: ${best.summary}.`,
+          tradePayload: {
+            partnerTeamId: best.partnerTeamId,
+            partnerTeamAbbrev: partnerTeam?.abbrev ?? best.partnerTeamId,
+            partnerTeamName: best.partnerTeamName,
+            userPlayerIds: best.userOffers.playerIds,
+            userPickIds: best.userOffers.pickIds,
+            partnerPlayerIds: best.partnerOffers.playerIds,
+            partnerPickIds: best.partnerOffers.pickIds,
+            summary: best.summary,
+          },
+        });
+      }
+    }
+  }
+
+  if (added.length === 0) return state;
+  return {
+    ...state,
+    inbox: [...added, ...existing].slice(0, 25),
+  };
+}
+
+export type InboxAction =
+  | 'accept_trade'
+  | 'decline_trade'
+  | 'promise_minutes'
+  | 'tough_love'
+  | 'rest_injury'
+  | 'push_injury'
+  | 'dismiss';
+
+/** Resolves an actionable GM Inbox decision card with immediate career consequences */
+export function resolveInboxDecision(
+  state: FranchiseState,
+  itemId: string,
+  action: InboxAction,
+): { state: FranchiseState; message: string } {
+  const inbox = state.inbox ?? [];
+  const item = inbox.find((x) => x.id === itemId);
+  if (!item || item.resolved) return { state, message: 'Bu karar zaten işlendi.' };
+
+  let next = state;
+  let resolutionNote = 'Tamamlandı';
+  let message = 'Karar uygulandı.';
+
+  if (item.kind === 'trade_offer' && item.tradePayload) {
+    if (action === 'accept_trade') {
+      const tp = item.tradePayload;
+      const ev = evaluateTradeProposal(
+        state,
+        state.userTeamId,
+        tp.partnerTeamId,
+        { playerIds: tp.userPlayerIds, pickIds: tp.userPickIds },
+        { playerIds: tp.partnerPlayerIds, pickIds: tp.partnerPickIds },
+      );
+      if (!ev.valid) {
+        resolutionNote = 'Artık geçersiz (kadro/CBA değişti)';
+        message = `Takas artık geçerli değil: ${ev.reasons[0] ?? 'CBA kuralı'}`;
+      } else {
+        next = executeTradeOnState(
+          state,
+          state.userTeamId,
+          tp.partnerTeamId,
+          { playerIds: tp.userPlayerIds, pickIds: tp.userPickIds },
+          { playerIds: tp.partnerPlayerIds, pickIds: tp.partnerPickIds },
+        );
+        resolutionNote = `✅ Kabul Edildi (${tp.partnerTeamAbbrev} ↔ Takas)`;
+        message = `Takas tamamlandı! ${tp.partnerTeamName} ile anlaşma imzalandı.`;
+      }
+    } else {
+      resolutionNote = 'Teklif reddedildi';
+      message = `${item.tradePayload.partnerTeamName} takas teklifi reddedildi.`;
+    }
+  } else if (item.kind === 'morale_talk' && item.playerId) {
+    const pid = item.playerId;
+    const target = state.players.find((p) => p.id === pid);
+    if (action === 'promise_minutes') {
+      const nextPlayers = state.players.map((p) =>
+        p.id === pid ? { ...p, morale: clamp(p.morale + 14, 25, 99) } : p,
+      );
+      const nextMinMap = {
+        ...(state.customMinutesMap ?? buildDefaultMinutesMap(state.players, state.userTeamId, state.customStarterIds)),
+        [pid]: Math.max(26, (state.customMinutesMap ?? {})[pid] ?? 26),
+      };
+      next = { ...state, players: nextPlayers, customMinutesMap: nextMinMap };
+      resolutionNote = `⏱️ Dakika sözü verildi (+14 Moral, hedef ≥26 dk)`;
+      message = `${target?.shortName ?? 'Oyuncu'} mutlu oldu! Moral +14 yükseldi ve rotasyon hedefi ≥26 dk yapıldı.`;
+    } else {
+      const nextPlayers = state.players.map((p) => {
+        if (p.id === pid) return { ...p, morale: clamp(p.morale - 6, 25, 99) };
+        if (p.teamId === state.userTeamId) return { ...p, morale: clamp(p.morale + 3, 25, 99) };
+        return p;
+      });
+      next = { ...state, players: nextPlayers };
+      resolutionNote = '🛡️ Disiplin mesajı (Takım +3 Moral, Oyuncu -6)';
+      message = 'Takım disiplini mesajı verildi: soyunma odası +3 moral kazandı.';
+    }
+  } else if (item.kind === 'injury_dilemma' && item.playerId) {
+    const pid = item.playerId;
+    const target = state.players.find((p) => p.id === pid);
+    if (action === 'push_injury') {
+      const nextPlayers = state.players.map((p) =>
+        p.id === pid ? { ...p, injury: null, morale: clamp(p.morale - 4, 25, 99) } : p,
+      );
+      next = { ...state, players: nextPlayers };
+      resolutionNote = '💉 Sahaya sürüldü (Sakatlık kaldırıldı, -4 Moral)';
+      message = `${target?.shortName ?? 'Oyuncu'} iğneyle maç kadrosuna alındı! (Riskli karar, -4 Moral)`;
+    } else {
+      const nextPlayers = state.players.map((p) =>
+        p.id === pid ? { ...p, morale: clamp(p.morale + 6, 25, 99) } : p,
+      );
+      next = { ...state, players: nextPlayers };
+      resolutionNote = '💚 Dinlendirildi (+6 Moral, tam iyileşme)';
+      message = `${target?.shortName ?? 'Oyuncu'} dinlendiriliyor — sağlık kararına memnun (+6 Moral).`;
+    }
+  } else {
+    resolutionNote = 'Okundu ✓';
+    message = 'Bildirim kapatıldı.';
+  }
+
+  const nextInbox = (next.inbox ?? inbox).map((x) =>
+    x.id === itemId ? { ...x, resolved: true, resolutionNote } : x,
+  );
+
+  return {
+    state: {
+      ...next,
+      inbox: nextInbox,
+      updatedAt: Date.now(),
+    },
+    message,
+  };
+}
+
+/**
  * Advances the living NBA calendar by 1 day:
  * - Simulates all unplayed games scheduled on `currentDay` (optionally stopping if user has a game today)
  * - Heals active injuries by 1 day
- * - Runs occasional AI trades & checks Play-In / Playoff / Offseason transitions
+ * - Runs occasional AI trades & GM Inbox decision events & checks Play-In / Playoff / Offseason transitions
  */
 export function advanceOneDay(state: FranchiseState, stopForUserGame = false): FranchiseState {
   if (state.phase !== 'regular_season' && state.phase !== 'play_in' && state.phase !== 'playoffs') {
@@ -1108,6 +1387,7 @@ export function advanceOneDay(state: FranchiseState, stopForUserGame = false): F
       return initPlayInTournament(cur);
     }
     cur = maybeRunAiLeagueTrade(cur);
+    cur = maybeGenerateInboxEvents(cur);
   }
 
   // Advance calendar day by 1

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  buildDefaultMinutesMap,
   INJURY_TIER_META,
   NBA_CBA,
   TRAINING_FOCUS_META,
@@ -16,6 +17,9 @@ interface FranchiseRosterTabProps {
   onToggleStarter: (playerId: string) => void;
   onChangeTraining: (focus: TrainingFocus) => void;
   onChangeTactics: (next: Partial<CoachTactics>) => void;
+  onChangeMinutes: (playerId: string, minutes: number) => void;
+  onAutoBalanceMinutes: () => void;
+  onToggleLoadManagement: () => void;
   onWaivePlayer: (playerId: string) => string;
   onOpenPlaybook: () => void;
   onInspectPlayer: (player: FranchisePlayer, teamName: string) => void;
@@ -27,6 +31,9 @@ export function FranchiseRosterTab({
   onToggleStarter,
   onChangeTraining,
   onChangeTactics,
+  onChangeMinutes,
+  onAutoBalanceMinutes,
+  onToggleLoadManagement,
   onWaivePlayer,
   onOpenPlaybook,
   onInspectPlayer,
@@ -48,6 +55,19 @@ export function FranchiseRosterTab({
       });
   }, [state.players, state.userTeamId, starterSet]);
 
+  const effectiveMinutesMap = useMemo(
+    () =>
+      state.customMinutesMap && Object.keys(state.customMinutesMap).length > 0
+        ? state.customMinutesMap
+        : buildDefaultMinutesMap(state.players, state.userTeamId, state.customStarterIds),
+    [state.customMinutesMap, state.players, state.userTeamId, state.customStarterIds],
+  );
+
+  const totalPlannedMin = useMemo(
+    () => roster.reduce((s, p) => s + (effectiveMinutesMap[p.id] ?? 0), 0),
+    [roster, effectiveMinutesMap],
+  );
+
   const canWaive = roster.length > NBA_CBA.MIN_ROSTER;
   const trainingDays = state.trainingDaysByFocus ?? {};
   const totalTrainingDays = Object.values(trainingDays).reduce((s, v) => s + (v ?? 0), 0);
@@ -63,15 +83,53 @@ export function FranchiseRosterTab({
     setWaiveFeedback(msg);
   };
 
+  const minColor =
+    Math.abs(totalPlannedMin - 240) <= 5
+      ? 'var(--accent-green)'
+      : Math.abs(totalPlannedMin - 240) <= 15
+        ? 'var(--accent-gold)'
+        : 'var(--accent-red)';
+
   return (
     <div className="fr-stack">
-      {/* Roster & Rotation Table */}
+      {/* Roster & 240-Min Rotation Table */}
       <section className="section-card">
         <div className="section-head">
           <h2 className="section-title">
-            👥 {userTeam.fullName} Kadrosu ({roster.length}/{NBA_CBA.MAX_ROSTER} Oyuncu)
+            👥 {userTeam.fullName} Kadro &amp; 240 Dk Rotasyon Planı ({roster.length}/{NBA_CBA.MAX_ROSTER})
           </h2>
-          <span className="season-tag">İlk 5 Seçili: {state.customStarterIds.length}/5</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className="season-tag" style={{ borderColor: minColor, color: minColor }}>
+              Toplam: {totalPlannedMin} / 240 Dk
+            </span>
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={onAutoBalanceMinutes}
+              title="İlk 5 ve en iyi 5 yedek arasında otomatik 240 dk dağıt"
+            >
+              Oto 240 Dk
+            </button>
+            <span className="season-tag">İlk 5: {state.customStarterIds.length}/5</span>
+          </div>
+        </div>
+
+        {/* Back-to-Back Load Management Toggle Strip */}
+        <div className="fr-load-toggle">
+          <div>
+            <strong>⚡ Back-to-Back Load Management</strong>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Açıkken üst üste 2. maçlarda 31+ yaş veya düşük dayanıklılıklı oyuncular <strong>-7 dk</strong> dinlendirilir ve B2B sakatlık riski <strong>%40</strong> düşer.
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`fr-pill-btn ${state.loadManagementB2B ? 'active' : ''}`}
+            style={{ padding: '7px 14px', fontWeight: 700 }}
+            onClick={onToggleLoadManagement}
+          >
+            {state.loadManagementB2B ? 'AÇIK ✓' : 'KAPALI'}
+          </button>
         </div>
 
         {waiveFeedback && <div className="fr-alert-info">{waiveFeedback}</div>}
@@ -86,6 +144,7 @@ export function FranchiseRosterTab({
                 <th>Yaş</th>
                 <th>OVR</th>
                 <th>POT</th>
+                <th>Hedef Dk</th>
                 <th>Maaş</th>
                 <th>PPG</th>
                 <th>RPG</th>
@@ -107,6 +166,7 @@ export function FranchiseRosterTab({
                   p.morale >= 80 ? 'var(--accent-green)' : p.morale >= 60 ? 'var(--accent-sky)' : p.morale >= 45 ? 'var(--accent-gold)' : 'var(--accent-red)';
                 const injMeta = p.injury ? INJURY_TIER_META[p.injury.tier] : null;
                 const isConfirming = confirmWaiveId === p.id;
+                const targetMin = effectiveMinutesMap[p.id] ?? 0;
                 return (
                   <tr key={p.id} className={isStarter ? 'fr-row-me' : ''}>
                     <td>
@@ -137,6 +197,22 @@ export function FranchiseRosterTab({
                     </td>
                     <td style={{ color: p.potential > p.ovr + 2 ? 'var(--accent-green)' : 'var(--text-secondary)' }}>
                       {p.potential}
+                    </td>
+                    <td>
+                      <div className="fr-min-ctrl">
+                        <input
+                          type="range"
+                          min={0}
+                          max={42}
+                          step={1}
+                          value={targetMin}
+                          onChange={(e) => onChangeMinutes(p.id, Number(e.target.value))}
+                          aria-label={`${p.name} hedef dakika`}
+                        />
+                        <span className="mono" style={{ minWidth: 26, textAlign: 'right', fontSize: 11.5, color: targetMin > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                          {targetMin}
+                        </span>
+                      </div>
                     </td>
                     <td className="mono">
                       ${p.salaryM}M <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>({p.contractExp})</span>

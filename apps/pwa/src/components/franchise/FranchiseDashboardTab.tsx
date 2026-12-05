@@ -10,9 +10,10 @@ import {
   TRAINING_FOCUS_META,
   type FranchisePlayer,
   type FranchiseState,
+  type InboxAction,
   type ScheduledGame,
 } from '@nba-rpg/sim-core';
-import { Calendar, FastForward, Play, Trophy, Zap } from 'lucide-react';
+import { Calendar, FastForward, Mail, Play, Trophy, Zap } from 'lucide-react';
 
 interface FranchiseDashboardTabProps {
   state: FranchiseState;
@@ -21,6 +22,7 @@ interface FranchiseDashboardTabProps {
   onSimToNextGame: () => void;
   onSimDays: (days: number) => void;
   onSimMilestone: (target: 'trade_deadline' | 'postseason' | 'offseason') => void;
+  onResolveInbox: (itemId: string, action: InboxAction) => string;
   onInspectPlayer: (player: FranchisePlayer, teamName: string) => void;
   onGoToTab: (tab: 'roster' | 'schedule' | 'standings' | 'trade' | 'offseason') => void;
 }
@@ -32,10 +34,12 @@ export function FranchiseDashboardTab({
   onSimToNextGame,
   onSimDays,
   onSimMilestone,
+  onResolveInbox,
   onInspectPlayer,
   onGoToTab,
 }: FranchiseDashboardTabProps) {
   const [newsFilter, setNewsFilter] = useState<'all' | 'team' | 'moves'>('all');
+  const [inboxFeedback, setInboxFeedback] = useState<string | null>(null);
 
   const userTeam = state.teams.find((t) => t.id === state.userTeamId)!;
   const userStanding = state.standings[state.userTeamId];
@@ -220,6 +224,142 @@ export function FranchiseDashboardTab({
             </div>
           </section>
         )}
+
+        {/* FM-style GM Inbox Decision Cards */}
+        {(() => {
+          const allInbox = state.inbox ?? [];
+          const pendingInbox = allInbox.filter((x) => !x.resolved);
+          const recentResolved = allInbox.filter((x) => x.resolved).slice(0, 2);
+          if (pendingInbox.length === 0 && recentResolved.length === 0 && !inboxFeedback) return null;
+          const handleAction = (id: string, action: InboxAction) => {
+            const msg = onResolveInbox(id, action);
+            setInboxFeedback(msg);
+          };
+          return (
+            <section className="section-card fr-inbox-card">
+              <div className="section-head">
+                <h2 className="section-title">
+                  <Mail size={16} /> GM Gelen Kutusu
+                </h2>
+                <span
+                  className="season-tag"
+                  style={pendingInbox.length > 0 ? { borderColor: 'var(--accent-orange)', color: 'var(--accent-orange)' } : undefined}
+                >
+                  {pendingInbox.length > 0 ? `${pendingInbox.length} Karar Bekliyor` : 'Güncel ✓'}
+                </span>
+              </div>
+
+              {inboxFeedback && <div className="fr-alert-info">{inboxFeedback}</div>}
+
+              <div className="fr-inbox-list">
+                {pendingInbox.map((item) => (
+                  <div key={item.id} className={`fr-inbox-item kind-${item.kind}`}>
+                    <div className="fr-news-head">
+                      <strong style={{ fontSize: 13 }}>{item.title}</strong>
+                      <span className="fr-news-date">{item.dateStr}</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                      {item.body}
+                    </p>
+                    <div className="fr-inbox-actions">
+                      {item.kind === 'trade_offer' && (
+                        <>
+                          <button
+                            type="button"
+                            className="cta-primary"
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
+                            onClick={() => handleAction(item.id, 'accept_trade')}
+                          >
+                            ✓ Takası Kabul Et
+                          </button>
+                          <button
+                            type="button"
+                            className="modal-close-btn"
+                            onClick={() => handleAction(item.id, 'decline_trade')}
+                          >
+                            Reddet
+                          </button>
+                        </>
+                      )}
+                      {item.kind === 'morale_talk' && (
+                        <>
+                          <button
+                            type="button"
+                            className="cta-primary"
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
+                            onClick={() => handleAction(item.id, 'promise_minutes')}
+                          >
+                            ⏱️ Dakika Sözü Ver (≥26 dk, +14 Moral)
+                          </button>
+                          <button
+                            type="button"
+                            className="cta-secondary"
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
+                            onClick={() => handleAction(item.id, 'tough_love')}
+                          >
+                            🛡️ Takım Önce Gelir (Takım +3 Moral)
+                          </button>
+                        </>
+                      )}
+                      {item.kind === 'injury_dilemma' && (
+                        <>
+                          <button
+                            type="button"
+                            className="cta-primary"
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
+                            onClick={() => handleAction(item.id, 'rest_injury')}
+                          >
+                            💚 Dinlendir &amp; Tam İyileştir (+6 Moral)
+                          </button>
+                          <button
+                            type="button"
+                            className="cta-secondary"
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
+                            onClick={() => handleAction(item.id, 'push_injury')}
+                          >
+                            💉 İğneyle Sahaya Sür (Bugün Oynar)
+                          </button>
+                        </>
+                      )}
+                      {item.kind === 'deadline_alert' && (
+                        <>
+                          <button
+                            type="button"
+                            className="cta-secondary"
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
+                            onClick={() => {
+                              handleAction(item.id, 'dismiss');
+                              onGoToTab('trade');
+                            }}
+                          >
+                            Takas Makinesine Git →
+                          </button>
+                          <button
+                            type="button"
+                            className="modal-close-btn"
+                            onClick={() => handleAction(item.id, 'dismiss')}
+                          >
+                            Anlaşıldı
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {pendingInbox.length === 0 &&
+                  recentResolved.map((item) => (
+                    <div key={item.id} className="fr-inbox-item resolved">
+                      <div className="fr-news-head">
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{item.title}</span>
+                        <span className="fr-news-date">{item.resolutionNote}</span>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Quick Season Sim Bar */}
         {!isOffseason && (

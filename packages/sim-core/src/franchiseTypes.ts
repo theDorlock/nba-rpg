@@ -323,6 +323,32 @@ export interface LeagueNewsItem {
   important?: boolean;
 }
 
+export type InboxItemKind = 'trade_offer' | 'morale_talk' | 'injury_dilemma' | 'deadline_alert';
+
+export interface GmInboxTradePayload {
+  partnerTeamId: string;
+  partnerTeamAbbrev: string;
+  partnerTeamName: string;
+  userPlayerIds: string[];
+  userPickIds: string[];
+  partnerPlayerIds: string[];
+  partnerPickIds: string[];
+  summary: string;
+}
+
+export interface GmInboxItem {
+  id: string;
+  day: number;
+  dateStr: string;
+  kind: InboxItemKind;
+  title: string;
+  body: string;
+  playerId?: string;
+  tradePayload?: GmInboxTradePayload;
+  resolved?: boolean;
+  resolutionNote?: string;
+}
+
 export type FranchisePhase =
   | 'regular_season'
   | 'play_in'
@@ -364,6 +390,8 @@ export interface FranchiseState {
   progressionReport: ProgressionReportEntry[];
   history: SeasonHistoryEntry[];
   news: LeagueNewsItem[];
+  /** FM-style GM Inbox decision cards (unsolicited AI trade offers, morale talks, injury dilemmas, alerts) */
+  inbox?: GmInboxItem[];
   userTactics: CoachTactics;
   trainingFocus: TrainingFocus;
   /** Cumulative regular-season calendar days spent on each training focus (closes last-day switching exploit) */
@@ -371,6 +399,10 @@ export interface FranchiseState {
   /** Guaranteed salary remaining on cap this season from waived players (anti-cheese CBA rule) */
   userDeadCapM?: number;
   customStarterIds: string[];
+  /** 240-minute rotation planner map (playerId -> target regulation minutes 0..42) */
+  customMinutesMap?: Record<string, number>;
+  /** Back-to-Back Load Management toggle: trims starter/vet minutes on B2B games and cuts B2B injury risk by 40% */
+  loadManagementB2B?: boolean;
   /** Unseen real prospects pool carried across seasons (for 2027, 2028) */
   remainingProspectPool: Array<{
     name: string;

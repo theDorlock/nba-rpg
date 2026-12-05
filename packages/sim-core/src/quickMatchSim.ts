@@ -31,6 +31,10 @@ export interface QuickSimInput {
   awayB2B?: boolean;
   homeTrainingFocus?: TrainingFocus;
   awayTrainingFocus?: TrainingFocus;
+  homeMinutesMap?: Record<string, number>;
+  awayMinutesMap?: Record<string, number>;
+  homeLoadManagement?: boolean;
+  awayLoadManagement?: boolean;
   isPlayoff?: boolean;
 }
 
@@ -151,8 +155,19 @@ function buildSimUnits(
   chemistry: number,
   isB2B: boolean,
   isPlayoff: boolean,
+  minutesMap?: Record<string, number>,
+  loadManagementB2B?: boolean,
 ): SimUnit[] {
-  const { rotation, starterSet } = selectActiveRotation(roster, starterIds, isPlayoff);
+  const { rotation: defaultRotation, starterSet } = selectActiveRotation(roster, starterIds, isPlayoff);
+
+  // If user configured a 240-minute rotation map with at least 5 active players, honor it directly!
+  const healthy = roster.filter((p) => !p.injury);
+  const activePool = healthy.length >= 5 ? healthy : roster;
+  const customActive =
+    minutesMap && Object.keys(minutesMap).length > 0
+      ? activePool.filter((p) => (minutesMap[p.id] ?? 0) > 0)
+      : [];
+  const rotation = customActive.length >= 5 ? customActive : defaultRotation;
 
   // Target total team minutes = 240 min (14400 sec) in regulation
   const starterWeights = isPlayoff ? [37, 36, 35, 34, 32] : [35, 34, 33, 31, 30];
@@ -163,16 +178,32 @@ function buildSimUnits(
 
   const rawMin = new Map<string, number>();
   let totalMin = 0;
-  starters.forEach((p, idx) => {
-    const m = starterWeights[idx] ?? 29;
-    rawMin.set(p.id, m);
-    totalMin += m;
-  });
-  bench.forEach((p, idx) => {
-    const m = benchWeights[idx] ?? 8;
-    rawMin.set(p.id, m);
-    totalMin += m;
-  });
+
+  if (customActive.length >= 5 && minutesMap) {
+    for (const p of rotation) {
+      let m = clamp(minutesMap[p.id] ?? 0, 1, 44);
+      if (isB2B && loadManagementB2B && (p.age >= 31 || p.stats.durability < 75)) {
+        m = Math.max(10, m - 7); // Trim aging/fragile minutes on Back-to-Back!
+      }
+      rawMin.set(p.id, m);
+      totalMin += m;
+    }
+  } else {
+    starters.forEach((p, idx) => {
+      let m = starterWeights[idx] ?? 29;
+      if (isB2B && loadManagementB2B && (p.age >= 31 || p.stats.durability < 75)) {
+        m = Math.max(18, m - 7);
+      }
+      rawMin.set(p.id, m);
+      totalMin += m;
+    });
+    bench.forEach((p, idx) => {
+      let m = benchWeights[idx] ?? 8;
+      if (isB2B && loadManagementB2B) m += 3;
+      rawMin.set(p.id, m);
+      totalMin += m;
+    });
+  }
 
   const scale = 240 / Math.max(1, totalMin);
   const chemMod = 0.97 + (clamp(chemistry, 0, 100) / 100) * 0.055; // 0.97 .. 1.025
@@ -278,6 +309,8 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     input.homeChemistry ?? 76,
     Boolean(input.homeB2B),
     isPlayoff,
+    input.homeMinutesMap,
+    input.homeLoadManagement,
   );
   const awayUnits = buildSimUnits(
     input.awayRoster,
@@ -286,6 +319,8 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     input.awayChemistry ?? 76,
     Boolean(input.awayB2B),
     isPlayoff,
+    input.awayMinutesMap,
+    input.awayLoadManagement,
   );
 
   const homeOffImpact = computeTacticImpact(homeTactics, awayTactics);
@@ -632,10 +667,12 @@ export function rollPostGameInjuries(
   box: PlayerBoxScore[],
   trainingFocus: TrainingFocus,
   rng: SeededRng,
+  isB2BLoadManaged = false,
 ): Array<{ playerId: string; injury: PlayerInjury }> {
   const results: Array<{ playerId: string; injury: PlayerInjury }> = [];
   const trainingMult =
     trainingFocus === 'recovery' ? 0.65 : trainingFocus === 'conditioning' ? 1.15 : 1.0;
+  const loadMgmtMult = isB2BLoadManaged ? 0.6 : 1.0;
 
   for (const row of box) {
     if (row.minSec < 360) continue; // < 6 min played -> negligible risk
@@ -647,7 +684,7 @@ export function rollPostGameInjuries(
     const durFactor = clamp(1.45 - (p.stats.durability / 100) * 0.9, 0.55, 1.45);
     const ageFactor = p.age >= 33 ? 1.35 : p.age >= 30 ? 1.15 : 0.95;
     const ironMult = hasBadge(p, 'ironMan') ? 0.65 : 1.0;
-    const prob = 0.0028 * minFactor * durFactor * ageFactor * trainingMult * ironMult;
+    const prob = 0.0028 * minFactor * durFactor * ageFactor * trainingMult * ironMult * loadMgmtMult;
 
     if (rng.chance(prob)) {
       const r = rng.next();

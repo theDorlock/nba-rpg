@@ -427,6 +427,8 @@ export interface CoachMatchConfig {
   homeB2B?: boolean;
   awayB2B?: boolean;
   playerMoraleMap?: Record<string, number>;
+  userMinutesMap?: Record<string, number>;
+  loadManagementB2B?: boolean;
 }
 
 export interface CoachMatchSnapshot {

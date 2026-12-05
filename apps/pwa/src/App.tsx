@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   advanceFreeAgencyDay,
   advanceOneDay,
+  buildDefaultMinutesMap,
   BUILTIN_CUSTOM_PLAYS,
   CoachMatchEngine,
   commitGameResult,
@@ -13,6 +14,7 @@ import {
   makeDraftSelection,
   offerFreeAgentContract,
   prepareOffseasonDraft,
+  resolveInboxDecision,
   simDays,
   simDraftToUserOrEnd,
   simSingleScheduledGame,
@@ -28,6 +30,7 @@ import {
   type CustomPlay,
   type FranchiseState,
   type FranchiseSummaryMeta,
+  type InboxAction,
   type NbaDatabase,
   type Player,
   type ScheduledGame,
@@ -220,6 +223,8 @@ export default function App() {
         homeB2B: isTeamOnBackToBack(franchise, homeTeam.id, game.day),
         awayB2B: isTeamOnBackToBack(franchise, awayTeam.id, game.day),
         playerMoraleMap,
+        userMinutesMap: franchise.customMinutesMap,
+        loadManagementB2B: Boolean(franchise.loadManagementB2B),
       });
     },
     [franchise, playbook, handleStartMatch],
@@ -418,6 +423,44 @@ export default function App() {
     return res.message;
   };
 
+  const handleResolveInbox = (itemId: string, action: InboxAction): string => {
+    if (!franchise) return '';
+    const res = resolveInboxDecision(franchise, itemId, action);
+    setFranchise(res.state);
+    void saveFranchise(res.state).then(() => refreshSavedList());
+    return res.message;
+  };
+
+  const handleChangeMinutes = (playerId: string, minutes: number) => {
+    updateFranchise((prev) => {
+      const base =
+        prev.customMinutesMap && Object.keys(prev.customMinutesMap).length > 0
+          ? prev.customMinutesMap
+          : buildDefaultMinutesMap(prev.players, prev.userTeamId, prev.customStarterIds);
+      return {
+        ...prev,
+        customMinutesMap: { ...base, [playerId]: Math.max(0, Math.min(42, Math.round(minutes))) },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const handleAutoBalanceMinutes = () => {
+    updateFranchise((prev) => ({
+      ...prev,
+      customMinutesMap: buildDefaultMinutesMap(prev.players, prev.userTeamId, prev.customStarterIds),
+      updatedAt: Date.now(),
+    }));
+  };
+
+  const handleToggleLoadManagement = () => {
+    updateFranchise((prev) => ({
+      ...prev,
+      loadManagementB2B: !prev.loadManagementB2B,
+      updatedAt: Date.now(),
+    }));
+  };
+
   return (
     <div className="fm-app-shell">
       {snapshot ? (
@@ -497,9 +540,13 @@ export default function App() {
           onSimToNextGame={() => updateFranchise(simToNextUserGame)}
           onSimDays={(days) => updateFranchise((prev) => simDays(prev, days))}
           onSimMilestone={(target) => updateFranchise((prev) => simToMilestone(prev, target))}
+          onResolveInbox={handleResolveInbox}
           onToggleStarter={handleToggleStarter}
           onChangeTraining={handleChangeTraining}
           onChangeTactics={handleChangeFranchiseTactics}
+          onChangeMinutes={handleChangeMinutes}
+          onAutoBalanceMinutes={handleAutoBalanceMinutes}
+          onToggleLoadManagement={handleToggleLoadManagement}
           onWaivePlayer={handleWaivePlayer}
           onExecuteTrade={handleExecuteTrade}
           onStartDraft={() => updateFranchise(prepareOffseasonDraft)}

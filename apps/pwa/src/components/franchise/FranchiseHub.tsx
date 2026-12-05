@@ -6,6 +6,7 @@ import {
   type CoachTactics,
   type FranchisePlayer,
   type FranchiseState,
+  type InboxAction,
   type ScheduledGame,
   type TradePackage,
   type TrainingFocus,
@@ -41,9 +42,13 @@ interface FranchiseHubProps {
   onSimToNextGame: () => void;
   onSimDays: (days: number) => void;
   onSimMilestone: (target: 'trade_deadline' | 'postseason' | 'offseason') => void;
+  onResolveInbox: (itemId: string, action: InboxAction) => string;
   onToggleStarter: (playerId: string) => void;
   onChangeTraining: (focus: TrainingFocus) => void;
   onChangeTactics: (next: Partial<CoachTactics>) => void;
+  onChangeMinutes: (playerId: string, minutes: number) => void;
+  onAutoBalanceMinutes: () => void;
+  onToggleLoadManagement: () => void;
   onWaivePlayer: (playerId: string) => string;
   onExecuteTrade: (partnerTeamId: string, userOffers: TradePackage, partnerOffers: TradePackage) => void;
   onStartDraft: () => void;
@@ -86,6 +91,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
   const myRank = confStandings.find((s) => s.teamId === state.userTeamId)?.rank ?? 1;
   const userGameToday = getUserGameToday(state);
   const seasonLabel = `${state.seasonYear}-${String((state.seasonYear + 1) % 100).padStart(2, '0')}`;
+  const pendingInboxCount = (state.inbox ?? []).filter((x) => !x.resolved).length;
 
   const handleDownloadBackup = () => {
     const json = exportFranchiseJson(state);
@@ -100,8 +106,8 @@ export function FranchiseHub(props: FranchiseHubProps) {
     URL.revokeObjectURL(url);
   };
 
-  const navItems: Array<{ id: HubTab; label: string; icon: React.ReactNode; highlight?: boolean }> = [
-    { id: 'dashboard', label: 'Genel Bakış', icon: <LayoutDashboard size={15} /> },
+  const navItems: Array<{ id: HubTab; label: string; icon: React.ReactNode; highlight?: boolean; badge?: number }> = [
+    { id: 'dashboard', label: 'Genel Bakış', icon: <LayoutDashboard size={15} />, badge: pendingInboxCount },
     { id: 'roster', label: 'Kadro & Taktik', icon: <Users size={15} /> },
     { id: 'schedule', label: 'Fikstür & Playoff', icon: <Calendar size={15} /> },
     { id: 'standings', label: 'Puan & Liderler', icon: <Trophy size={15} /> },
@@ -178,6 +184,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
           >
             {item.icon}
             <span>{item.label}</span>
+            {item.badge && item.badge > 0 ? <span className="fr-nav-badge">{item.badge}</span> : null}
           </button>
         ))}
       </nav>
@@ -192,6 +199,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
             onSimToNextGame={props.onSimToNextGame}
             onSimDays={props.onSimDays}
             onSimMilestone={props.onSimMilestone}
+            onResolveInbox={props.onResolveInbox}
             onInspectPlayer={props.onInspectPlayer}
             onGoToTab={(next) => setTab(next)}
           />
@@ -204,6 +212,9 @@ export function FranchiseHub(props: FranchiseHubProps) {
             onToggleStarter={props.onToggleStarter}
             onChangeTraining={props.onChangeTraining}
             onChangeTactics={props.onChangeTactics}
+            onChangeMinutes={props.onChangeMinutes}
+            onAutoBalanceMinutes={props.onAutoBalanceMinutes}
+            onToggleLoadManagement={props.onToggleLoadManagement}
             onWaivePlayer={props.onWaivePlayer}
             onOpenPlaybook={props.onOpenPlaybook}
             onInspectPlayer={props.onInspectPlayer}

@@ -1423,6 +1423,12 @@ export class CoachMatchEngine {
       Math.abs(this.homeScore - this.awayScore) >= 22 &&
       side !== this.config.userSide;
 
+    const isUserSide = side === this.config.userSide;
+    const isUserB2B = isUserSide && (side === 'home' ? Boolean(this.config.homeB2B) : Boolean(this.config.awayB2B));
+    const userMinutesMap = isUserSide ? this.config.userMinutesMap : undefined;
+    const elapsedGameSec = clamp((Math.min(4, this.quarter) - 1) * 720 + (720 - Math.min(720, this.clockSec)), 60, 2880);
+    const elapsedRatio = elapsedGameSec / 2880;
+
     const candidates = roster
       .filter((p) => (this.boxMap.get(p.id)?.pf ?? 0) < 6)
       .map((p, idx) => {
@@ -1437,8 +1443,26 @@ export class CoachMatchEngine {
         // Stronger mid-game rest curve so starters realistically play ~33-36 min instead of 42+ min
         const fatigueScale = isClutch ? 0.35 : 0.78;
         const fatiguePen = isOpeningTip ? 0 : (b.energy - 83) * fatigueScale;
-        const minLoadPen = !isOpeningTip && !isClutch && b.minSec > 1800 ? -6 : 0;
-        return { p, score: p.ovr + fatiguePen + foulPen + minLoadPen };
+
+        let minPlanAdj = !isOpeningTip && !isClutch && b.minSec > 1800 ? -6 : 0;
+        if (!isOpeningTip && userMinutesMap && userMinutesMap[p.id] !== undefined) {
+          let targetMin = userMinutesMap[p.id];
+          if (isUserB2B && this.config.loadManagementB2B && (p.age >= 31 || p.stats.durability < 75)) {
+            targetMin = Math.max(0, targetMin - 7);
+          }
+          if (targetMin <= 0) {
+            minPlanAdj = -45;
+          } else {
+            const targetSec = targetMin * 60;
+            const paceDelta = (targetSec * elapsedRatio - b.minSec) / 90;
+            minPlanAdj = clamp(paceDelta, -14, 14);
+            if (!isClutch && b.minSec >= targetSec) minPlanAdj -= 20;
+          }
+        } else if (!isOpeningTip && isUserB2B && this.config.loadManagementB2B && (p.age >= 31 || p.stats.durability < 75)) {
+          if (!isClutch && b.minSec >= 1560) minPlanAdj -= 18; // Cap vet/fragile starters ~26 min on B2B!
+        }
+
+        return { p, score: p.ovr + fatiguePen + foulPen + minPlanAdj };
       })
       .sort((a, b) => b.score - a.score);
 
