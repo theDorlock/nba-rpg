@@ -956,6 +956,14 @@ function transitionToOffseasonAwards(
   };
 }
 
+/** Returns true if the team already played a game yesterday (day - 1) */
+export function isTeamOnBackToBack(state: FranchiseState, teamId: string, day: number): boolean {
+  if (day <= 1) return false;
+  return state.schedule.some(
+    (g) => g.played && g.day === day - 1 && (g.homeTeamId === teamId || g.awayTeamId === teamId),
+  );
+}
+
 /** Quick-sims a single scheduled game (used for both AI games and user Quick Sim) */
 export function simSingleScheduledGame(state: FranchiseState, gameId: string): FranchiseState {
   const game = state.schedule.find((g) => g.id === gameId);
@@ -980,6 +988,8 @@ export function simSingleScheduledGame(state: FranchiseState, gameId: string): F
     awayStarterIds: awayTeam.id === state.userTeamId ? state.customStarterIds : undefined,
     homeChemistry: getTeamChemistry(state, homeTeam.id).score,
     awayChemistry: getTeamChemistry(state, awayTeam.id).score,
+    homeB2B: isTeamOnBackToBack(state, homeTeam.id, game.day),
+    awayB2B: isTeamOnBackToBack(state, awayTeam.id, game.day),
     isPlayoff: game.stage !== 'regular',
   });
 

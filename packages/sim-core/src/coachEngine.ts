@@ -14,6 +14,7 @@ import { BUILTIN_CUSTOM_PLAYS } from './customPlays';
 import { getEffectiveComposites, hasBadge } from './ratings';
 import { SeededRng } from './rng';
 import { computeTeamDefensiveTargets, getZone23Anchors, stepDotSteering } from './steering';
+import { deriveTeamTactics } from './tacticModifiers';
 import type {
   AssistantTip,
   BallState,
@@ -235,7 +236,10 @@ export class CoachMatchEngine {
     this.homeRoster = [...config.homeRoster].sort((a, b) => b.ovr - a.ovr);
     this.awayRoster = [...config.awayRoster].sort((a, b) => b.ovr - a.ovr);
 
+    const homeIds = new Set(this.homeRoster.map((p) => p.id));
     for (const p of [...this.homeRoster, ...this.awayRoster]) {
+      const isB2B = homeIds.has(p.id) ? Boolean(config.homeB2B) : Boolean(config.awayB2B);
+      const startEnergy = isB2B ? (hasBadge(p, 'ironMan') ? 94 : 87) : 100;
       this.playerMap.set(p.id, p);
       this.boxMap.set(p.id, {
         playerId: p.id,
@@ -260,7 +264,7 @@ export class CoachMatchEngine {
         tpa: 0,
         ftm: 0,
         fta: 0,
-        energy: 100,
+        energy: startEnergy,
         plusMinus: 0,
         mildKnock: false,
         hotCold: 'normal',
@@ -293,48 +297,9 @@ export class CoachMatchEngine {
       autoSubs: initTac?.autoSubs ?? true,
     };
 
-    // Derive intelligent opening AI Opponent Tactics from roster profile & coach personality
-    const oppTop5 = oppRoster.slice(0, 5);
-    const avgOf = (fn: (p: Player) => number) =>
-      oppTop5.reduce((s, p) => s + fn(p), 0) / Math.max(1, oppTop5.length);
-    const oppThree = avgOf((p) => (p.stats.topThree + p.stats.cornerThree) / 2);
-    const oppPost = Math.max(...oppTop5.map((p) => p.stats.postControl));
-    const oppPass = avgOf((p) => (p.stats.passVision + p.stats.passAccuracy) / 2);
-    const oppSpeed = avgOf((p) => p.stats.speed);
-    const oppIntDef = Math.max(...oppTop5.map((p) => p.stats.interiorDefense));
-    const oppPerimDef = avgOf((p) => p.stats.perimeterDefense);
-    const coachPers = oppTeam.coach.personality;
-
-    const oppOffenseSystem: CoachTactics['offenseSystem'] =
-      oppThree >= 80
-        ? 'five_out'
-        : oppPost >= 86
-          ? 'post_up'
-          : oppPass >= 78 && coachPers !== 'players_coach'
-            ? 'motion'
-            : (oppRoster[0]?.ovr ?? 0) >= 92 && coachPers === 'players_coach'
-              ? 'iso_star'
-              : 'pnr_heavy';
-    const oppPace: CoachTactics['pace'] =
-      coachPers === 'strict' ? 'slow' : oppSpeed >= 79 || coachPers === 'players_coach' ? 'fast' : 'balanced';
-    const openingOppDef: DefenseScheme =
-      oppPerimDef >= 79 ? 'switch' : oppIntDef >= 84 ? 'drop' : coachPers === 'strict' ? 'man' : 'man';
-
-    this.oppDefenseScheme = openingOppDef;
-    this.oppTactics = {
-      offenseSystem: oppOffenseSystem,
-      pace: oppPace,
-      primaryOptionId: oppRoster[0]?.id ?? null,
-      secondaryOptionId: oppRoster[1]?.id ?? null,
-      defenseScheme: openingOppDef,
-      reboundFocus: avgOf((p) => p.stats.rebounding) >= 75 ? 'crash_glass' : 'balanced',
-      intentionalFoul: false,
-      foulUpThree: false,
-      doubleTeamTargetId: null,
-      stopperDefenderId: null,
-      stopperTargetId: null,
-      autoSubs: true,
-    };
+    // Derive intelligent opening AI Opponent Tactics via shared tacticModifiers core (2D <-> QuickSim parity!)
+    this.oppTactics = deriveTeamTactics(oppRoster, oppTeam.coach);
+    this.oppDefenseScheme = this.oppTactics.defenseScheme;
 
     const resolveOpeningLineup = (side: TeamSide, starterIds?: string[]): Player[] => {
       if (starterIds && starterIds.length === 5) {
@@ -358,6 +323,18 @@ export class CoachMatchEngine {
       this.offenseSide,
       false,
     );
+
+    if (config.homeB2B || config.awayB2B) {
+      const b2bTeams: string[] = [];
+      if (config.homeB2B) b2bTeams.push(config.homeTeam.abbrev);
+      if (config.awayB2B) b2bTeams.push(config.awayTeam.abbrev);
+      this.pushFeed(
+        'coach',
+        `⚡ Back-to-Back Yorgunluğu: ${b2bTeams.join(' & ')} üst üste 2. maçına çıkıyor (başlangıç kondisyonu %87).`,
+        config.homeB2B ? 'home' : 'away',
+        false,
+      );
+    }
 
     this.initDotsForCurrentLineups();
     this.startNextVisiblePossession();
@@ -2421,8 +2398,16 @@ export class CoachMatchEngine {
       if (isUserDef && this.activeTalkBonus === 'defense_intensity') tacticalMod -= 0.055;
     }
 
+    // REAL Home-Court Advantage, Team Chemistry & Player Morale (2D <-> QuickSim parity!)
+    const homeEdge = offSide === 'home' ? 0.014 : -0.01;
+    const teamChem = offSide === 'home' ? (this.config.homeChemistry ?? 75) : (this.config.awayChemistry ?? 75);
+    const chemDelta = (clamp(teamChem, 0, 100) - 75) / 100; // -0.75 .. +0.25
+    const chemMod = chemDelta * 0.055;
+    const shooterMorale = this.config.playerMoraleMap?.[shooter.id] ?? 75;
+    const moraleMod = ((clamp(shooterMorale, 0, 100) - 75) / 100) * 0.045;
+
     const transitionPenalty = play === 'fast_break' && defTactics.reboundFocus === 'crash_glass' ? 0.055 : 0;
-    const baseTacticalMod = tacticalMod + transitionPenalty;
+    const baseTacticalMod = tacticalMod + transitionPenalty + homeEdge + chemMod + moraleMod;
 
     const shotQuality: 'open' | 'contested' | 'heavy' =
       isDoubleTeamed || baseTacticalMod <= -0.06 ? 'heavy' : baseTacticalMod >= 0.04 ? 'open' : 'contested';
@@ -2433,7 +2418,8 @@ export class CoachMatchEngine {
         (defense === 'press' ? (aiRunningPressBreaker ? 0.022 : 0.042) : 0) +
         (isDoubleTeamed ? 0.065 : 0) +
         (isStopperMatchup ? 0.025 : 0) -
-        momNorm * 0.015 +
+        momNorm * 0.015 -
+        chemDelta * 0.025 +
         (offTactics.pace === 'fast' ? 0.022 : 0),
       0.06,
       0.30,

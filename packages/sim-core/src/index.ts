@@ -11,3 +11,4 @@ export * from './quickMatchSim';
 export * from './tradeEngine';
 export * from './offseasonEngine';
 export * from './franchiseEngine';
+export * from './tacticModifiers';

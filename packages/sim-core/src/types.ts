@@ -422,6 +422,11 @@ export interface CoachMatchConfig {
   initialTactics?: Partial<CoachTactics>;
   homeStarterIds?: string[];
   awayStarterIds?: string[];
+  homeChemistry?: number;
+  awayChemistry?: number;
+  homeB2B?: boolean;
+  awayB2B?: boolean;
+  playerMoraleMap?: Record<string, number>;
 }
 
 export interface CoachMatchSnapshot {

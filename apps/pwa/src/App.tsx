@@ -8,6 +8,8 @@ import {
   createNewFranchise,
   enterFreeAgency,
   executeTradeOnState,
+  getTeamChemistry,
+  isTeamOnBackToBack,
   makeDraftSelection,
   offerFreeAgentContract,
   prepareOffseasonDraft,
@@ -194,19 +196,29 @@ export default function App() {
         return healthy.length >= 6 ? healthy : all;
       };
 
+      const homeRoster = pickHealthyRoster(homeTeam.id);
+      const awayRoster = pickHealthyRoster(awayTeam.id);
+      const playerMoraleMap: Record<string, number> = {};
+      for (const p of [...homeRoster, ...awayRoster]) playerMoraleMap[p.id] = p.morale;
+
       const userSide = game.homeTeamId === franchise.userTeamId ? 'home' : 'away';
       setActiveFranchiseGameId(game.id);
       handleStartMatch({
         seed: (franchise.seed + game.day * 7919) & 0x7fffffff,
         homeTeam,
         awayTeam,
-        homeRoster: pickHealthyRoster(homeTeam.id),
-        awayRoster: pickHealthyRoster(awayTeam.id),
+        homeRoster,
+        awayRoster,
         userSide,
         customPlaybook: playbook,
         initialTactics: franchise.userTactics,
         homeStarterIds: userSide === 'home' ? franchise.customStarterIds : undefined,
         awayStarterIds: userSide === 'away' ? franchise.customStarterIds : undefined,
+        homeChemistry: getTeamChemistry(franchise, homeTeam.id).score,
+        awayChemistry: getTeamChemistry(franchise, awayTeam.id).score,
+        homeB2B: isTeamOnBackToBack(franchise, homeTeam.id, game.day),
+        awayB2B: isTeamOnBackToBack(franchise, awayTeam.id, game.day),
+        playerMoraleMap,
       });
     },
     [franchise, playbook, handleStartMatch],

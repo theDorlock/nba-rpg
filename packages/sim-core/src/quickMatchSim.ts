@@ -1,5 +1,6 @@
-import { getEffectiveComposites } from './ratings';
+import { getEffectiveComposites, hasBadge } from './ratings';
 import { SeededRng } from './rng';
+import { computeTacticImpact, deriveTeamTactics } from './tacticModifiers';
 import {
   INJURY_TIER_META,
   type CompactGameBox,
@@ -26,6 +27,8 @@ export interface QuickSimInput {
   awayStarterIds?: string[];
   homeChemistry?: number; // 0..100
   awayChemistry?: number; // 0..100
+  homeB2B?: boolean;
+  awayB2B?: boolean;
   isPlayoff?: boolean;
 }
 
@@ -39,6 +42,7 @@ interface SimUnit {
   player: FranchisePlayer;
   isStarter: boolean;
   minSec: number;
+  energy: number;
   pts: number;
   reb: number;
   ast: number;
@@ -53,9 +57,10 @@ interface SimUnit {
   ftm: number;
   fta: number;
   plusMinus: number;
-  // Precomputed composites
+  // Dynamic per-quarter refreshed composites
   rim: number;
   mid: number;
+  post: number;
   three: number;
   play: number;
   sec: number;
@@ -68,6 +73,8 @@ interface SimUnit {
   usage: number;
   threeShare: number;
   rimShare: number;
+  postShare: number;
+  moraleChemMod: number;
 }
 
 function selectActiveRotation(
@@ -102,11 +109,45 @@ function selectActiveRotation(
   return { rotation: [...starters, ...bench], starterSet };
 }
 
+function refreshUnitComposites(
+  u: SimUnit,
+  quarter: number,
+  isClutch: boolean,
+  tactics: CoachTactics,
+): void {
+  const c = getEffectiveComposites(u.player, u.energy, u.pf, quarter, false, isClutch);
+  const mod = u.moraleChemMod;
+  let usage = Math.pow(Math.max(0.08, c.usageWeight), 0.52) * (u.minSec / 1800);
+  if (tactics.primaryOptionId === u.player.id) {
+    usage *= tactics.offenseSystem === 'iso_star' ? 1.32 : 1.18;
+  } else if (tactics.secondaryOptionId === u.player.id) {
+    usage *= 1.09;
+  }
+  // Foul trouble & foul-out cut usage authentically
+  if (u.pf >= 6) usage = 0;
+  else if ((quarter <= 2 && u.pf >= 3) || (quarter === 3 && u.pf >= 4) || u.pf >= 5) usage *= 0.45;
+
+  u.rim = c.rimFinish * mod;
+  u.mid = ((c.midRange + c.floater) / 2) * mod;
+  u.post = c.post * mod;
+  u.three = c.threePt * mod;
+  u.play = c.playmaking * mod;
+  u.sec = c.ballSecurity * mod;
+  u.pDef = c.perimeterDef * mod;
+  u.iDef = c.interiorDef * mod;
+  u.stlR = c.stealRate * mod;
+  u.blkR = c.blockRate * mod;
+  u.rebR = c.rebounding * mod;
+  u.foulDraw = c.foulDraw * mod;
+  u.usage = usage;
+}
+
 function buildSimUnits(
   roster: FranchisePlayer[],
   starterIds: string[] | undefined,
-  tactics: CoachTactics | undefined,
+  tactics: CoachTactics,
   chemistry: number,
+  isB2B: boolean,
   isPlayoff: boolean,
 ): SimUnit[] {
   const { rotation, starterSet } = selectActiveRotation(roster, starterIds, isPlayoff);
@@ -136,29 +177,37 @@ function buildSimUnits(
 
   return rotation.map((p) => {
     const moraleMod = 0.96 + (clamp(p.morale, 0, 100) / 100) * 0.07; // 0.96 .. 1.03
-    const c = getEffectiveComposites(p, 92, 0, 1, false, false);
-    const mod = chemMod * moraleMod;
     const minSec = Math.round((rawMin.get(p.id) ?? 10) * scale * 60);
-
-    let usage = Math.pow(Math.max(0.08, c.usageWeight), 0.52) * (minSec / 1800);
-    if (tactics?.primaryOptionId === p.id) usage *= 1.18;
-    else if (tactics?.secondaryOptionId === p.id) usage *= 1.09;
+    const startEnergy = isB2B ? (hasBadge(p, 'ironMan') ? 94 : 87) : 100;
 
     const t = p.tendencies;
-    const threeWeight = Math.max(4, (t.spotUp + t.offScreen * 0.8 + p.stats.topThree * 0.25));
-    const rimWeight = Math.max(4, (t.cut + t.pnrRoller + t.transition * 0.7 + p.stats.layup * 0.22));
-    const midWeight = Math.max(4, (t.iso * 0.6 + t.postUp * 0.8 + t.pnrHandler * 0.4 + p.stats.midRange * 0.18));
-    const sumW = threeWeight + rimWeight + midWeight;
+    const threeWeight = Math.max(4, t.spotUp + t.offScreen * 0.8 + p.stats.topThree * 0.25);
+    const rimWeight = Math.max(4, t.cut + t.pnrRoller + t.transition * 0.7 + p.stats.layup * 0.22);
+    const postWeight = Math.max(2, t.postUp * 1.15 + (p.pos === 'C' || p.pos === 'PF' ? 8 : 1));
+    const midWeight = Math.max(4, t.iso * 0.6 + t.pnrHandler * 0.4 + p.stats.midRange * 0.18);
+    const sumW = threeWeight + rimWeight + postWeight + midWeight;
 
     let threeShare = threeWeight / sumW;
     let rimShare = rimWeight / sumW;
-    if (tactics?.offenseSystem === 'five_out') threeShare = clamp(threeShare + 0.1, 0.1, 0.72);
-    else if (tactics?.offenseSystem === 'post_up') rimShare = clamp(rimShare + 0.09, 0.15, 0.72);
+    let postShare = postWeight / sumW;
 
-    return {
+    if (tactics.offenseSystem === 'five_out') {
+      threeShare = clamp(threeShare + 0.10, 0.12, 0.72);
+      postShare *= 0.4;
+    } else if (tactics.offenseSystem === 'post_up') {
+      postShare = clamp(postShare + 0.14, 0.08, 0.48);
+      threeShare *= 0.82;
+    } else if (tactics.offenseSystem === 'pnr_heavy') {
+      rimShare = clamp(rimShare + 0.07, 0.15, 0.65);
+    } else if (tactics.offenseSystem === 'motion') {
+      threeShare = clamp(threeShare + 0.05, 0.12, 0.66);
+    }
+
+    const unit: SimUnit = {
       player: p,
       isStarter: starterSet.has(p.id),
       minSec,
+      energy: startEnergy,
       pts: 0,
       reb: 0,
       ast: 0,
@@ -173,21 +222,26 @@ function buildSimUnits(
       ftm: 0,
       fta: 0,
       plusMinus: 0,
-      rim: c.rimFinish * mod,
-      mid: ((c.midRange + c.floater + c.post) / 3) * mod,
-      three: c.threePt * mod,
-      play: c.playmaking * mod,
-      sec: c.ballSecurity * mod,
-      pDef: c.perimeterDef * mod,
-      iDef: c.interiorDef * mod,
-      stlR: c.stealRate * mod,
-      blkR: c.blockRate * mod,
-      rebR: c.rebounding * mod,
-      foulDraw: c.foulDraw * mod,
-      usage,
+      rim: 0.7,
+      mid: 0.7,
+      post: 0.7,
+      three: 0.7,
+      play: 0.7,
+      sec: 0.7,
+      pDef: 0.7,
+      iDef: 0.7,
+      stlR: 0.7,
+      blkR: 0.7,
+      rebR: 0.7,
+      foulDraw: 0.7,
+      usage: 0.2,
       threeShare,
       rimShare,
+      postShare,
+      moraleChemMod: chemMod * moraleMod,
     };
+    refreshUnitComposites(unit, 1, false, tactics);
+    return unit;
   });
 }
 
@@ -195,6 +249,7 @@ function teamWeightedAvg(units: SimUnit[], fn: (u: SimUnit) => number): number {
   let num = 0;
   let den = 0;
   for (const u of units) {
+    if (u.pf >= 6) continue;
     num += fn(u) * u.minSec;
     den += u.minSec;
   }
@@ -202,98 +257,111 @@ function teamWeightedAvg(units: SimUnit[], fn: (u: SimUnit) => number): number {
 }
 
 /**
- * Calibrated fast possession-level NBA game simulator (~0.2ms/game).
- * Produces realistic NBA scores (105–125), FG%/3P%/FT%, star stat lines,
- * and overtime resolution while honoring tactics, morale, chemistry & injuries.
+ * Calibrated Quarter-by-Quarter NBA Match Simulator (~0.25ms/game) sharing
+ * the EXACT same `tacticModifiers.ts` core as Live 2D CoachMatchEngine!
+ * Honors all 5 offense systems, all 5 defense schemes (with real pros/cons),
+ * stamina/ironMan/B2B fatigue, 6-foul foul-out, Q4 clutchGene, chemistry & morale.
  */
 export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
   const rng = new SeededRng(input.seed);
   const isPlayoff = !!input.isPlayoff;
 
+  const homeTactics = input.homeTactics ?? deriveTeamTactics(input.homeRoster, input.homeTeam.coach);
+  const awayTactics = input.awayTactics ?? deriveTeamTactics(input.awayRoster, input.awayTeam.coach);
+
   const homeUnits = buildSimUnits(
     input.homeRoster,
     input.homeStarterIds,
-    input.homeTactics,
+    homeTactics,
     input.homeChemistry ?? 76,
+    Boolean(input.homeB2B),
     isPlayoff,
   );
   const awayUnits = buildSimUnits(
     input.awayRoster,
     input.awayStarterIds,
-    input.awayTactics,
+    awayTactics,
     input.awayChemistry ?? 76,
+    Boolean(input.awayB2B),
     isPlayoff,
   );
 
-  // Team defensive composites
-  const homePDef = teamWeightedAvg(homeUnits, (u) => u.pDef);
-  const homeIDef = teamWeightedAvg(homeUnits, (u) => u.iDef);
-  const awayPDef = teamWeightedAvg(awayUnits, (u) => u.pDef);
-  const awayIDef = teamWeightedAvg(awayUnits, (u) => u.iDef);
+  const homeOffImpact = computeTacticImpact(homeTactics, awayTactics);
+  const awayOffImpact = computeTacticImpact(awayTactics, homeTactics);
 
-  // Pace calculation (~101 baseline possessions per team)
-  const paceMod = (t?: CoachTactics) => (t?.pace === 'fast' ? 3.5 : t?.pace === 'slow' ? -3.5 : 0);
-  const basePoss = Math.round(
-    clamp(101.5 + (paceMod(input.homeTactics) + paceMod(input.awayTactics)) * 0.5 + rng.range(-4, 4), 94, 111),
+  // Pace calculation (~101 baseline possessions per team, split across 4 quarters)
+  const totalPoss = Math.round(
+    clamp(101.0 + (homeOffImpact.pacePossDelta + awayOffImpact.pacePossDelta) * 0.45 + rng.range(-4, 4), 93, 112),
   );
+  const qPossBase = Math.floor(totalPoss / 4);
+  const qPossRem = totalPoss - qPossBase * 4;
 
   let homeScore = 0;
   let awayScore = 0;
 
-  const simHalfPossessions = (
+  const simQuarterPossessions = (
     possCount: number,
     offUnits: SimUnit[],
     defUnits: SimUnit[],
     offIsHome: boolean,
-    offTactics: CoachTactics | undefined,
-    defTactics: CoachTactics | undefined,
+    impact: ReturnType<typeof computeTacticImpact>,
     oppPDef: number,
     oppIDef: number,
   ) => {
-    const offWeights = offUnits.map((u) => Math.max(0.05, u.usage));
-    const rebOffWeights = offUnits.map((u) => Math.max(0.05, Math.pow(Math.max(0.2, u.rebR), 2.4) * (u.minSec / 1800)));
-    const rebDefWeights = defUnits.map((u) => Math.max(0.05, Math.pow(Math.max(0.2, u.rebR), 2.4) * (u.minSec / 1800)));
-    const stlWeights = defUnits.map((u) => Math.max(0.03, Math.pow(Math.max(0.2, u.stlR), 3.0) * (u.minSec / 1800)));
-    const blkWeights = defUnits.map((u) => Math.max(0.02, Math.pow(Math.max(0.18, u.blkR), 5.0) * (u.minSec / 1800)));
-    const pfWeights = defUnits.map((u) => Math.max(0.05, (1.15 - u.pDef * 0.4) * (u.minSec / 1800)));
-    const homeEdge = offIsHome ? 0.016 : -0.012;
+    const activeOff = offUnits.filter((u) => u.pf < 6);
+    const activeDef = defUnits.filter((u) => u.pf < 6);
+    const offPool = activeOff.length >= 5 ? activeOff : offUnits;
+    const defPool = activeDef.length >= 5 ? activeDef : defUnits;
 
-    // Defense scheme rock-paper-scissors modifiers
-    const defThreeMod = defTactics?.defenseScheme === 'zone_23' ? 0.025 : defTactics?.defenseScheme === 'switch' ? -0.014 : 0;
-    const defRimMod = defTactics?.defenseScheme === 'zone_23' || defTactics?.defenseScheme === 'drop' ? -0.026 : 0;
-    const defTovMod = defTactics?.defenseScheme === 'press' ? 0.022 : 0;
-    const offRebRateBase =
-      offTactics?.reboundFocus === 'crash_glass' ? 0.275 : offTactics?.reboundFocus === 'protect_transition' ? 0.195 : 0.235;
+    const offWeights = offPool.map((u) => Math.max(0.05, u.usage));
+    const rebOffWeights = offPool.map((u) => Math.max(0.05, Math.pow(Math.max(0.2, u.rebR), 2.4) * (u.minSec / 1800)));
+    const rebDefWeights = defPool.map((u) => Math.max(0.05, Math.pow(Math.max(0.2, u.rebR), 2.4) * (u.minSec / 1800)));
+    const stlWeights = defPool.map((u) => Math.max(0.03, Math.pow(Math.max(0.2, u.stlR), 3.0) * (u.minSec / 1800)));
+    const blkWeights = defPool.map((u) => Math.max(0.02, Math.pow(Math.max(0.18, u.blkR), 5.0) * (u.minSec / 1800)));
+    const pfWeights = defPool.map((u) => Math.max(0.05, (1.15 - u.pDef * 0.4) * (u.minSec / 1800)));
+    const homeEdge = offIsHome ? 0.016 : -0.012;
+    const offRebRateBase = clamp(0.23 + impact.offRebMod, 0.13, 0.34);
 
     let remaining = possCount;
     while (remaining > 0) {
       remaining--;
-      const shooter = rng.weightedPick(offUnits, offWeights);
+      const shooter = rng.weightedPick(offPool, offWeights);
 
-      // 1. Turnover check (~12.8% baseline)
-      const tovProb = clamp(0.132 - (shooter.sec - 0.72) * 0.08 + defTovMod - (offIsHome ? 0.005 : 0), 0.075, 0.21);
+      // 1. Turnover check
+      const tovProb = clamp(
+        0.13 + (0.72 - shooter.sec) * 0.08 + impact.tovMod - (offIsHome ? 0.005 : 0),
+        0.075,
+        0.23,
+      );
       if (rng.chance(tovProb)) {
         shooter.tov++;
         if (rng.chance(0.56)) {
-          const stealer = rng.weightedPick(defUnits, stlWeights);
-          stealer.stl++;
+          rng.weightedPick(defPool, stlWeights).stl++;
         }
         continue;
       }
 
-      // 2. Shot zone selection
+      // 2. Shot zone selection (three / rim / post / mid)
       const rZone = rng.next();
-      const zone: 'three' | 'rim' | 'mid' =
-        rZone < shooter.threeShare ? 'three' : rZone < shooter.threeShare + shooter.rimShare ? 'rim' : 'mid';
+      const zone: 'three' | 'rim' | 'post' | 'mid' =
+        rZone < shooter.threeShare
+          ? 'three'
+          : rZone < shooter.threeShare + shooter.rimShare
+            ? 'rim'
+            : rZone < shooter.threeShare + shooter.rimShare + shooter.postShare
+              ? 'post'
+              : 'mid';
 
-      // 3. Shooting foul check (non-and-one)
+      // 3. Shooting foul check (respects press/PnR/ISO foul draw modifiers!)
       const foulProb = clamp(
-        (zone === 'rim' ? 0.165 : zone === 'mid' ? 0.085 : 0.022) + (shooter.foulDraw - 0.68) * 0.12,
+        (zone === 'rim' || zone === 'post' ? 0.165 : zone === 'mid' ? 0.085 : 0.022) +
+          (shooter.foulDraw - 0.68) * 0.12 +
+          impact.defFoulMod,
         0.012,
-        0.26,
+        0.30,
       );
       if (rng.chance(foulProb)) {
-        const fouler = rng.weightedPick(defUnits, pfWeights);
+        const fouler = rng.weightedPick(defPool, pfWeights);
         fouler.pf = Math.min(6, fouler.pf + 1);
         const ftCount = zone === 'three' ? 3 : 2;
         const ftPct = clamp(shooter.player.freeThrow / 100, 0.52, 0.94);
@@ -315,10 +383,10 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
 
         if (!lastMade) {
           if (rng.chance(0.13)) {
-            rng.weightedPick(offUnits, rebOffWeights).reb++;
+            rng.weightedPick(offPool, rebOffWeights).reb++;
             remaining++;
           } else {
-            rng.weightedPick(defUnits, rebDefWeights).reb++;
+            rng.weightedPick(defPool, rebDefWeights).reb++;
           }
         }
         continue;
@@ -328,33 +396,50 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
       shooter.fga++;
       if (zone === 'three') shooter.tpa++;
 
-      // Block check (realistic ~4.8-5.5 BPG per team)
+      // Block check
       const blkProb =
         zone === 'rim'
-          ? clamp(0.115 + (oppIDef - 0.72) * 0.11, 0.05, 0.19)
-          : zone === 'mid'
-            ? 0.038
-            : 0.012;
+          ? clamp(0.11 + (oppIDef - 0.72) * 0.11 + impact.blkMod, 0.04, 0.20)
+          : zone === 'post' || zone === 'mid'
+            ? clamp(0.036 + impact.blkMod * 0.4, 0.015, 0.09)
+            : 0.01;
       if (rng.chance(blkProb)) {
-        const blocker = rng.weightedPick(defUnits, blkWeights);
-        blocker.blk++;
+        rng.weightedPick(defPool, blkWeights).blk++;
         if (rng.chance(offRebRateBase * 0.85)) {
-          rng.weightedPick(offUnits, rebOffWeights).reb++;
+          rng.weightedPick(offPool, rebOffWeights).reb++;
           remaining++;
         } else {
-          rng.weightedPick(defUnits, rebDefWeights).reb++;
+          rng.weightedPick(defPool, rebDefWeights).reb++;
         }
         continue;
       }
 
-      // Make probability calibrated to NBA averages (~36.5% 3P, ~61% Rim, ~44% Mid)
+      // Make probability with unified shared tactic modifiers!
       let makeProb: number;
       if (zone === 'three') {
-        makeProb = clamp(0.338 + (shooter.three - 0.74) * 0.28 - (oppPDef - 0.72) * 0.14 + homeEdge + defThreeMod, 0.20, 0.46);
+        makeProb = clamp(
+          0.34 + (shooter.three - 0.74) * 0.28 - (oppPDef - 0.72) * 0.14 + homeEdge + impact.threeFgMod,
+          0.20,
+          0.47,
+        );
       } else if (zone === 'rim') {
-        makeProb = clamp(0.605 + (shooter.rim - 0.74) * 0.32 - (oppIDef - 0.72) * 0.19 + homeEdge + defRimMod, 0.38, 0.75);
+        makeProb = clamp(
+          0.602 + (shooter.rim - 0.74) * 0.32 - (oppIDef - 0.72) * 0.19 + homeEdge + impact.rimFgMod,
+          0.36,
+          0.76,
+        );
+      } else if (zone === 'post') {
+        makeProb = clamp(
+          0.485 + (shooter.post - 0.72) * 0.30 - (oppIDef - 0.72) * 0.18 + homeEdge + impact.postFgMod,
+          0.30,
+          0.68,
+        );
       } else {
-        makeProb = clamp(0.432 + (shooter.mid - 0.72) * 0.30 - (oppPDef - 0.72) * 0.15 + homeEdge, 0.26, 0.57);
+        makeProb = clamp(
+          0.432 + (shooter.mid - 0.72) * 0.30 - (oppPDef - 0.72) * 0.15 + homeEdge + impact.midFgMod,
+          0.25,
+          0.58,
+        );
       }
 
       if (rng.chance(makeProb)) {
@@ -365,17 +450,12 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
         if (offIsHome) homeScore += pts;
         else awayScore += pts;
 
-        // Assist credit (concentrated strongly on primary playmakers & PGs)
-        const astProb =
-          zone === 'three'
-            ? 0.82
-            : offTactics?.offenseSystem === 'motion'
-              ? 0.72
-              : zone === 'rim'
-                ? 0.58
-                : 0.46;
+        // Assist credit (respects shared offense system astProbMod!)
+        const baseAstProb =
+          zone === 'three' ? 0.82 : zone === 'rim' ? 0.58 : zone === 'post' ? 0.48 : 0.45;
+        const astProb = clamp(baseAstProb + impact.astProbMod, 0.28, 0.90);
         if (rng.chance(astProb)) {
-          const candidates = offUnits.filter((u) => u !== shooter);
+          const candidates = offPool.filter((u) => u !== shooter);
           if (candidates.length > 0) {
             const assister = rng.weightedPick(
               candidates,
@@ -388,9 +468,9 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
           }
         }
 
-        // And-1 bonus (~6% on rim makes, ~2% on mid)
-        if ((zone === 'rim' && rng.chance(0.065)) || (zone === 'mid' && rng.chance(0.02))) {
-          const fouler = rng.weightedPick(defUnits, pfWeights);
+        // And-1 bonus
+        if (((zone === 'rim' || zone === 'post') && rng.chance(0.065)) || (zone === 'mid' && rng.chance(0.02))) {
+          const fouler = rng.weightedPick(defPool, pfWeights);
           fouler.pf = Math.min(6, fouler.pf + 1);
           shooter.fta++;
           if (rng.chance(clamp(shooter.player.freeThrow / 100, 0.52, 0.94))) {
@@ -401,45 +481,78 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
           }
         }
       } else {
-        // Miss -> Rebound
         if (rng.chance(offRebRateBase)) {
-          rng.weightedPick(offUnits, rebOffWeights).reb++;
+          rng.weightedPick(offPool, rebOffWeights).reb++;
           remaining++;
         } else {
-          rng.weightedPick(defUnits, rebDefWeights).reb++;
+          rng.weightedPick(defPool, rebDefWeights).reb++;
         }
       }
     }
   };
 
-  // Regulation (48 min)
-  simHalfPossessions(basePoss, homeUnits, awayUnits, true, input.homeTactics, input.awayTactics, awayPDef, awayIDef);
-  simHalfPossessions(basePoss, awayUnits, homeUnits, false, input.awayTactics, input.homeTactics, homePDef, homeIDef);
+  // === INTERLEAVED 4-QUARTER SIMULATION WITH REAL FATIGUE, FOUL TROUBLE & Q4 CLUTCH ===
+  const drainQuarterEnergy = (units: SimUnit[], tactics: CoachTactics, q: number) => {
+    const pressMult = tactics.defenseScheme === 'press' ? 1.38 : 1.0;
+    const paceMult = tactics.pace === 'fast' ? 1.15 : tactics.pace === 'slow' ? 0.92 : 1.0;
+    const halfRest = q === 2 ? 12 : 4;
+    for (const u of units) {
+      const minShare = u.minSec / 2880;
+      const staminaScale = 1.22 - (u.player.stats.stamina / 100) * 0.45;
+      const ironMult = hasBadge(u.player, 'ironMan') ? 0.75 : 1.0;
+      const drain = 13.5 * minShare * staminaScale * ironMult * pressMult * paceMult;
+      u.energy = clamp(u.energy - drain + halfRest, 22, 100);
+    }
+  };
+
+  for (let q = 1; q <= 4; q++) {
+    const isClutch = q === 4 && Math.abs(homeScore - awayScore) <= 10;
+    for (const u of homeUnits) refreshUnitComposites(u, q, isClutch, homeTactics);
+    for (const u of awayUnits) refreshUnitComposites(u, q, isClutch, awayTactics);
+
+    const homePDef = teamWeightedAvg(homeUnits, (u) => u.pDef);
+    const homeIDef = teamWeightedAvg(homeUnits, (u) => u.iDef);
+    const awayPDef = teamWeightedAvg(awayUnits, (u) => u.pDef);
+    const awayIDef = teamWeightedAvg(awayUnits, (u) => u.iDef);
+
+    const qPoss = qPossBase + (q <= qPossRem ? 1 : 0);
+    simQuarterPossessions(qPoss, homeUnits, awayUnits, true, homeOffImpact, awayPDef, awayIDef);
+    simQuarterPossessions(qPoss, awayUnits, homeUnits, false, awayOffImpact, homePDef, homeIDef);
+
+    drainQuarterEnergy(homeUnits, homeTactics, q);
+    drainQuarterEnergy(awayUnits, awayTactics, q);
+  }
 
   // Overtime loop if tied
   let overtimes = 0;
   while (homeScore === awayScore && overtimes < 6) {
     overtimes++;
-    // Add ~5 min to starters
     for (const u of homeUnits.slice(0, 5)) u.minSec += 300;
     for (const u of awayUnits.slice(0, 5)) u.minSec += 300;
-    simHalfPossessions(10, homeUnits.slice(0, 6), awayUnits.slice(0, 6), true, input.homeTactics, input.awayTactics, awayPDef, awayIDef);
-    simHalfPossessions(10, awayUnits.slice(0, 6), homeUnits.slice(0, 6), false, input.awayTactics, input.homeTactics, homePDef, homeIDef);
+    for (const u of homeUnits) refreshUnitComposites(u, 4 + overtimes, true, homeTactics);
+    for (const u of awayUnits) refreshUnitComposites(u, 4 + overtimes, true, awayTactics);
+
+    const homePDef = teamWeightedAvg(homeUnits, (u) => u.pDef);
+    const homeIDef = teamWeightedAvg(homeUnits, (u) => u.iDef);
+    const awayPDef = teamWeightedAvg(awayUnits, (u) => u.pDef);
+    const awayIDef = teamWeightedAvg(awayUnits, (u) => u.iDef);
+
+    simQuarterPossessions(10, homeUnits.slice(0, 6), awayUnits.slice(0, 6), true, homeOffImpact, awayPDef, awayIDef);
+    simQuarterPossessions(10, awayUnits.slice(0, 6), homeUnits.slice(0, 6), false, awayOffImpact, homePDef, homeIDef);
   }
   if (homeScore === awayScore) {
-    // Guaranteed tie-break after 6 OTs
     homeUnits[0].pts += 2;
     homeUnits[0].fgm += 1;
     homeUnits[0].fga += 1;
     homeScore += 2;
   }
 
-  // Approximate realistic +/- proportional to margin and minutes played
+  // Realistic +/- proportional to margin and minutes played
   const margin = homeScore - awayScore;
   const assignPM = (units: SimUnit[], teamMargin: number) => {
     for (const u of units) {
       const share = u.minSec / 2880;
-      u.plusMinus = Math.round(teamMargin * share + rng.range(-5, 5));
+      u.plusMinus = Math.round(teamMargin * share + rng.range(-4, 4));
     }
   };
   assignPM(homeUnits, margin);
@@ -470,7 +583,7 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
         tpa: u.tpa,
         ftm: u.ftm,
         fta: u.fta,
-        energy: 78,
+        energy: Math.round(u.energy),
         plusMinus: u.plusMinus,
         mildKnock: false,
         hotCold: 'normal' as const,
@@ -510,11 +623,12 @@ export function rollPostGameInjuries(
     const p = players.find((x) => x.id === row.playerId);
     if (!p || p.injury) continue;
 
-    // Base chance ~0.32% per player-game (~2.8% per team-game across 9 rotation players)
+    // Base chance ~0.28% per player-game (~2.5% per team-game across 9 rotation players)
     const minFactor = clamp(row.minSec / 1800, 0.4, 1.5);
     const durFactor = clamp(1.45 - (p.stats.durability / 100) * 0.9, 0.55, 1.45);
     const ageFactor = p.age >= 33 ? 1.35 : p.age >= 30 ? 1.15 : 0.95;
-    const prob = 0.0028 * minFactor * durFactor * ageFactor * trainingMult;
+    const ironMult = hasBadge(p, 'ironMan') ? 0.65 : 1.0;
+    const prob = 0.0028 * minFactor * durFactor * ageFactor * trainingMult * ironMult;
 
     if (rng.chance(prob)) {
       const r = rng.next();
