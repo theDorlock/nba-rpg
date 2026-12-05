@@ -2,17 +2,20 @@ import { useMemo, useState } from 'react';
 import {
   getTeamCapSummary,
   NBA_CBA,
+  type DraftProspectItem,
   type FranchisePlayer,
   type FranchiseState,
   type Position,
+  type ProspectRiskTag,
 } from '@nba-rpg/sim-core';
-import { Award, FastForward, Play, Sparkles, UserPlus } from 'lucide-react';
+import { Award, FastForward, Play, Search, Sparkles, UserPlus } from 'lucide-react';
 
 interface FranchiseOffseasonTabProps {
   state: FranchiseState;
   onStartDraft: () => void;
   onDraftSelect: (prospectId?: string) => void;
   onSimDraft: (stopAtUser: boolean) => void;
+  onScoutProspect: (prospectId: string) => string;
   onEnterFreeAgency: () => void;
   onOfferFreeAgent: (playerId: string, salaryM: number, years: number) => string;
   onAdvanceFaDay: () => void;
@@ -26,11 +29,35 @@ function formatHeight(inches: number): string {
   return `${ft}'${rem}"`;
 }
 
+const RISK_TAG_META: Record<ProspectRiskTag, { label: string; color: string }> = {
+  steal: { label: '💎 Gizli Cevher', color: '#22c55e' },
+  bust_risk: { label: '⚠️ Bust Riski', color: '#ef4444' },
+  boom_bust: { label: '⚡ Yüksek Tavan', color: '#facc15' },
+  safe: { label: '🎯 Güvenli', color: '#38bdf8' },
+};
+
+function formatProspectOvr(pr: DraftProspectItem): { text: string; exact: boolean } {
+  const lvl = pr.scoutedLevel ?? 0;
+  if (lvl >= 2 || (pr.scoutOvrMin === undefined && pr.scoutOvrMax === undefined)) {
+    return { text: String(pr.ovr), exact: true };
+  }
+  return { text: `${pr.scoutOvrMin}–${pr.scoutOvrMax}`, exact: false };
+}
+
+function formatProspectPot(pr: DraftProspectItem): { text: string; exact: boolean } {
+  const lvl = pr.scoutedLevel ?? 0;
+  if (lvl >= 2 || (pr.scoutPotMin === undefined && pr.scoutPotMax === undefined)) {
+    return { text: String(pr.potential), exact: true };
+  }
+  return { text: `${pr.scoutPotMin}–${pr.scoutPotMax}`, exact: false };
+}
+
 export function FranchiseOffseasonTab({
   state,
   onStartDraft,
   onDraftSelect,
   onSimDraft,
+  onScoutProspect,
   onEnterFreeAgency,
   onOfferFreeAgent,
   onAdvanceFaDay,
@@ -43,33 +70,191 @@ export function FranchiseOffseasonTab({
   const [offerSalary, setOfferSalary] = useState<number>(10);
   const [offerYears, setOfferYears] = useState<number>(3);
   const [faMessage, setFaMessage] = useState<string | null>(null);
+  const [scoutMessage, setScoutMessage] = useState<string | null>(null);
 
   const teamMap = useMemo(() => new Map(state.teams.map((t) => [t.id, t])), [state.teams]);
   const cap = useMemo(() => getTeamCapSummary(state, state.userTeamId), [state]);
+  const scoutsLeft = state.scoutingPointsLeft ?? 10;
 
+  const handleScoutClick = (prospectId: string) => {
+    const msg = onScoutProspect(prospectId);
+    setScoutMessage(msg);
+  };
+
+  // === IN-SEASON MOCK DRAFT & SCOUTING ROOM (Draft Fog of War!) ===
   if (
     state.phase !== 'offseason_awards' &&
     state.phase !== 'offseason_draft' &&
     state.phase !== 'offseason_free_agency'
   ) {
+    const upcomingYear = state.seasonYear + 1;
+    const myUpcomingPicks = state.draftPicks
+      .filter((pk) => pk.ownerTeamId === state.userTeamId && pk.year === upcomingYear)
+      .sort((a, b) => a.round - b.round);
+    const mockList = state.draftClass.filter(
+      (p) => !p.draftedByTeamId && (posFilter === 'ALL' || p.pos === posFilter),
+    );
+
     return (
-      <section className="section-card">
-        <div className="fr-empty-note">
-          Sezon Arası Merkezi (Ödüller, Oyuncu Gelişimi, 120 Adaylı NBA Draft Odası ve Free Agency) NBA Finali tamamlandığında burada açılır.
-        </div>
-      </section>
+      <div className="fr-stack">
+        <section className="section-card fr-hero-card">
+          <div className="section-head">
+            <h2 className="section-title">
+              <Search size={17} /> {upcomingYear} Mock Draft &amp; Scouting Odası (Sis Perdesi)
+            </h2>
+            <span
+              className="season-tag"
+              style={{
+                borderColor: scoutsLeft > 0 ? 'var(--accent-sky)' : 'var(--text-muted)',
+                color: scoutsLeft > 0 ? 'var(--accent-sky)' : 'var(--text-muted)',
+              }}
+            >
+              🔍 Kalan Scout Hakkı: {scoutsLeft} / 10
+            </span>
+          </div>
+          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+            Gözlemlenmemiş adaylar <strong>belirsizlik aralığı (Fog of War)</strong> ile görünür — Mock Draft’ta gizli cevherler (💎 Steal) ve şişirilmiş riskler (⚠️ Bust) saklıdır!
+            <strong> 1. Gözlem (-1 Hak):</strong> Aralığı daraltır ve güçlü yönü açar. <strong>2. Özel İdman (-1 Hak):</strong> Kesin OVR/POT ve risk etiketini açar.
+          </p>
+          <div className="fr-info-row">
+            <span>🎟️ {upcomingYear} Draft Hakların:</span>
+            <strong>
+              {myUpcomingPicks.length > 0
+                ? myUpcomingPicks.map((pk) => `${pk.round}. Tur (${pk.originalTeamId})`).join(' • ')
+                : 'Bu yıl için draft hakkın yok (takasla alabilirsin)'}
+            </strong>
+          </div>
+          {scoutMessage && <div className="fr-alert-info">{scoutMessage}</div>}
+        </section>
+
+        <section className="section-card">
+          <div className="section-head">
+            <h2 className="section-title">📋 {upcomingYear} Mock Draft Sıralaması ({mockList.length} Aday)</h2>
+            <div className="fr-pill-group">
+              {(['ALL', 'PG', 'SG', 'SF', 'PF', 'C'] as const).map((pos) => (
+                <button
+                  key={pos}
+                  type="button"
+                  className={`fr-pill-btn ${posFilter === pos ? 'active' : ''}`}
+                  onClick={() => setPosFilter(pos)}
+                >
+                  {pos === 'ALL' ? 'Tümü' : pos}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {mockList.length === 0 ? (
+            <div className="fr-empty-note">
+              Draft sınıfı yeni sezon başında veya Draft Odası açıldığında otomatik yüklenir.
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="fr-table compact">
+                <thead>
+                  <tr>
+                    <th>Mock</th>
+                    <th>Poz</th>
+                    <th>Aday &amp; Scout Raporu</th>
+                    <th>Okul / Kulüp</th>
+                    <th>Yaş</th>
+                    <th>Boy</th>
+                    <th>OVR</th>
+                    <th>POT</th>
+                    <th>Scouting</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mockList.slice(0, 40).map((pr, idx) => {
+                    const lvl = pr.scoutedLevel ?? 0;
+                    const ovrDisp = formatProspectOvr(pr);
+                    const potDisp = formatProspectPot(pr);
+                    const risk = pr.riserTag ? RISK_TAG_META[pr.riserTag] : null;
+                    return (
+                      <tr key={pr.id} className={lvl >= 2 ? 'fr-row-me' : ''}>
+                        <td className="mono">#{idx + 1}</td>
+                        <td><span className="fm-pos-tag">{pr.pos}</span></td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong>{pr.name}</strong>
+                            {lvl >= 2 && risk && (
+                              <span className="fr-scout-tag" style={{ color: risk.color, borderColor: risk.color }}>
+                                {risk.label}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: lvl >= 1 ? 'var(--accent-sky)' : 'var(--text-muted)' }}>
+                            {lvl >= 1 && pr.strengthsNote ? `✓ ${pr.strengthsNote}` : pr.archetypeLabel}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{pr.college}</td>
+                        <td className="mono">{pr.age}</td>
+                        <td className="mono">{formatHeight(pr.heightIn)}</td>
+                        <td>
+                          {ovrDisp.exact ? (
+                            <span className="ovr-badge">{ovrDisp.text}</span>
+                          ) : (
+                            <span className="fr-fog-range">{ovrDisp.text}</span>
+                          )}
+                        </td>
+                        <td className="mono" style={{ color: potDisp.exact ? 'var(--accent-green)' : 'var(--text-secondary)' }}>
+                          <strong>{potDisp.text}</strong>
+                        </td>
+                        <td>
+                          {lvl >= 2 ? (
+                            <span style={{ fontSize: 11, color: 'var(--accent-green)', fontWeight: 700 }}>
+                              Tam Rapor ✓
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="cta-secondary"
+                              style={{ padding: '4px 9px', fontSize: 11 }}
+                              disabled={scoutsLeft <= 0}
+                              onClick={() => handleScoutClick(pr.id)}
+                            >
+                              {lvl === 0 ? '🔍 Gözlemle (-1)' : '🏋️ Özel İdman (-1)'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
     );
   }
 
-  // === STEP 1: AWARDS & PLAYER PROGRESSION ===
+  // === STEP 1: AWARDS, OWNER GM GRADE & PLAYER PROGRESSION ===
   if (state.phase === 'offseason_awards') {
     const aw = state.lastAwards;
     const champ = aw ? teamMap.get(aw.championTeamId) : null;
+    const owner = state.ownerExpectation;
     const myReport = state.progressionReport.filter((r) => r.teamId === state.userTeamId);
     const leagueRetired = state.progressionReport.filter((r) => r.retired && r.teamId !== state.userTeamId).slice(0, 8);
 
     return (
       <div className="fr-stack">
+        {owner && owner.lastSeasonGrade && (
+          <section className="section-card fr-owner-card">
+            <div className="section-head">
+              <h2 className="section-title">🏛️ Kulüp Sahibi Sezon Sonu GM Karnesi</h2>
+              <span className="season-tag">Yönetim Güveni: %{owner.confidence}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+              <div className="fr-grade-badge">{owner.lastSeasonGrade}</div>
+              <div style={{ flex: 1, minWidth: 220 }}>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Hedef: {owner.goalLabel}</div>
+                <strong style={{ fontSize: 14 }}>{owner.lastSeasonSummary}</strong>
+              </div>
+            </div>
+          </section>
+        )}
+
         <section className="section-card fr-hero-card">
           <div className="section-head">
             <h2 className="section-title">
@@ -243,10 +428,12 @@ export function FranchiseOffseasonTab({
         </section>
 
         <div className="fr-tab-grid">
-          {/* Prospect Board */}
+          {/* Prospect Board (Fog of War preserved from regular season!) */}
           <section className="section-card fr-col-main">
             <div className="section-head">
-              <h2 className="section-title">📋 Draft Aday Havuzu ({available.length} Kalan)</h2>
+              <h2 className="section-title">
+                📋 Draft Aday Havuzu ({available.length} Kalan • 🔍 {scoutsLeft} Hak)
+              </h2>
               <div className="fr-pill-group">
                 {(['ALL', 'PG', 'SG', 'SF', 'PF', 'C'] as const).map((pos) => (
                   <button
@@ -261,14 +448,16 @@ export function FranchiseOffseasonTab({
               </div>
             </div>
 
+            {scoutMessage && <div className="fr-alert-info">{scoutMessage}</div>}
+
             <div style={{ overflowX: 'auto' }}>
               <table className="fr-table compact">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Poz</th>
-                    <th>Aday</th>
-                    <th>Okul / Kulüp</th>
+                    <th>Aday &amp; Scout</th>
+                    <th>Okul</th>
                     <th>Yaş</th>
                     <th>Boy</th>
                     <th>OVR</th>
@@ -277,32 +466,68 @@ export function FranchiseOffseasonTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {available.slice(0, 35).map((pr, idx) => (
-                    <tr key={pr.id}>
-                      <td className="mono">{idx + 1}</td>
-                      <td><span className="fm-pos-tag">{pr.pos}</span></td>
-                      <td>
-                        <strong>{pr.name}</strong>
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{pr.archetypeLabel}</div>
-                      </td>
-                      <td style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{pr.college}</td>
-                      <td className="mono">{pr.age}</td>
-                      <td className="mono">{formatHeight(pr.heightIn)}</td>
-                      <td><span className="ovr-badge">{pr.ovr}</span></td>
-                      <td className="mono" style={{ color: 'var(--accent-green)' }}><strong>{pr.potential}</strong></td>
-                      <td>
-                        <button
-                          type="button"
-                          className="cta-primary"
-                          style={{ padding: '5px 10px', fontSize: 11 }}
-                          disabled={!isUserClock}
-                          onClick={() => onDraftSelect(pr.id)}
-                        >
-                          Seç
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {available.slice(0, 35).map((pr, idx) => {
+                    const lvl = pr.scoutedLevel ?? 0;
+                    const ovrDisp = formatProspectOvr(pr);
+                    const potDisp = formatProspectPot(pr);
+                    const risk = pr.riserTag ? RISK_TAG_META[pr.riserTag] : null;
+                    return (
+                      <tr key={pr.id} className={lvl >= 2 ? 'fr-row-me' : ''}>
+                        <td className="mono">{idx + 1}</td>
+                        <td><span className="fm-pos-tag">{pr.pos}</span></td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                            <strong>{pr.name}</strong>
+                            {lvl >= 2 && risk && (
+                              <span className="fr-scout-tag" style={{ color: risk.color, borderColor: risk.color }}>
+                                {risk.label}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 10, color: lvl >= 1 ? 'var(--accent-sky)' : 'var(--text-muted)' }}>
+                            {lvl >= 1 && pr.strengthsNote ? `✓ ${pr.strengthsNote}` : pr.archetypeLabel}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{pr.college}</td>
+                        <td className="mono">{pr.age}</td>
+                        <td className="mono">{formatHeight(pr.heightIn)}</td>
+                        <td>
+                          {ovrDisp.exact ? (
+                            <span className="ovr-badge">{ovrDisp.text}</span>
+                          ) : (
+                            <span className="fr-fog-range">{ovrDisp.text}</span>
+                          )}
+                        </td>
+                        <td className="mono" style={{ color: potDisp.exact ? 'var(--accent-green)' : 'var(--text-secondary)' }}>
+                          <strong>{potDisp.text}</strong>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                            {lvl < 2 && scoutsLeft > 0 && (
+                              <button
+                                type="button"
+                                className="cta-secondary"
+                                style={{ padding: '4px 7px', fontSize: 10.5 }}
+                                title={lvl === 0 ? 'Gözlemle (-1 Scout Hakkı)' : 'Özel İdman (-1 Scout Hakkı)'}
+                                onClick={() => handleScoutClick(pr.id)}
+                              >
+                                {lvl === 0 ? '🔍' : '🏋️'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="cta-primary"
+                              style={{ padding: '5px 10px', fontSize: 11 }}
+                              disabled={!isUserClock}
+                              onClick={() => onDraftSelect(pr.id)}
+                            >
+                              Seç
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

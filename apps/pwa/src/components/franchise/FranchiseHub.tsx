@@ -54,6 +54,7 @@ interface FranchiseHubProps {
   onStartDraft: () => void;
   onDraftSelect: (prospectId?: string) => void;
   onSimDraft: (stopAtUser: boolean) => void;
+  onScoutProspect: (prospectId: string) => string;
   onEnterFreeAgency: () => void;
   onOfferFreeAgent: (playerId: string, salaryM: number, years: number) => string;
   onAdvanceFaDay: () => void;
@@ -112,7 +113,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
     { id: 'schedule', label: 'Fikstür & Playoff', icon: <Calendar size={15} /> },
     { id: 'standings', label: 'Puan & Liderler', icon: <Trophy size={15} /> },
     { id: 'trade', label: 'Takas & Maaş', icon: <ArrowLeftRight size={15} /> },
-    { id: 'offseason', label: 'Sezon Arası', icon: <Sparkles size={15} />, highlight: isOffseason },
+    { id: 'offseason', label: 'Draft & Sezon Arası', icon: <Sparkles size={15} />, highlight: isOffseason },
   ];
 
   const boxHomeTeam = boxGame ? state.teams.find((t) => t.id === boxGame.homeTeamId) : null;
@@ -251,6 +252,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
             onStartDraft={props.onStartDraft}
             onDraftSelect={props.onDraftSelect}
             onSimDraft={props.onSimDraft}
+            onScoutProspect={props.onScoutProspect}
             onEnterFreeAgency={props.onEnterFreeAgency}
             onOfferFreeAgent={props.onOfferFreeAgent}
             onAdvanceFaDay={props.onAdvanceFaDay}

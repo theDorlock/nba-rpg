@@ -1,5 +1,8 @@
 import {
+  buildOwnerExpectation,
   computeSeasonAwards,
+  evaluateOwnerSeasonGrade,
+  generateSeasonDraftClass,
   runOffseasonProgression,
 } from './offseasonEngine';
 import { rollPostGameInjuries, simulateQuickGame } from './quickMatchSim';
@@ -196,9 +199,15 @@ export function createNewFranchise(
 
   const defaultStarterIds = pickDefaultStarterIds(players, userTeam.id);
   const defaultMinutesMap = buildDefaultMinutesMap(players, userTeam.id, defaultStarterIds);
+  const initialPool = db.draftProspects.map((p) => ({ ...p }));
+  const { draftClass: initialDraftClass, leftoverPool } = generateSeasonDraftClass(
+    initialPool,
+    seasonYear + 1,
+    seed,
+  );
 
   const now = Date.now();
-  return {
+  const baseState: FranchiseState = {
     id: `fr-${userTeam.id.toLowerCase()}-${now}`,
     name: careerName?.trim() || `${userTeam.fullName} Kariyeri`,
     createdAt: now,
@@ -220,7 +229,7 @@ export function createNewFranchise(
     seasonStartOvr,
     playIn: null,
     playoffSeries: [],
-    draftClass: [],
+    draftClass: initialDraftClass,
     draftOrder: [],
     draftCurrentIndex: 0,
     faMarket: {},
@@ -249,8 +258,14 @@ export function createNewFranchise(
     customStarterIds: defaultStarterIds,
     customMinutesMap: defaultMinutesMap,
     loadManagementB2B: false,
-    remainingProspectPool: db.draftProspects.map((p) => ({ ...p })),
+    scoutingPointsLeft: 10,
+    remainingProspectPool: leftoverPool,
     seed,
+  };
+
+  return {
+    ...baseState,
+    ownerExpectation: buildOwnerExpectation(baseState, 74),
   };
 }
 
@@ -960,6 +975,7 @@ function transitionToOffseasonAwards(
 ): FranchiseState {
   const awards = computeSeasonAwards(state, championTeamId, runnerUpTeamId);
   const { players, freeAgents, report } = runOffseasonProgression(state);
+  const evaluatedOwner = evaluateOwnerSeasonGrade(state, championTeamId);
   const champTeam = state.teams.find((t) => t.id === championTeamId);
   const userStanding = state.standings[state.userTeamId];
 
@@ -982,8 +998,19 @@ function transitionToOffseasonAwards(
     freeAgents,
     lastAwards: awards,
     progressionReport: report,
+    ownerExpectation: evaluatedOwner,
     history: [historyEntry, ...state.history],
     news: [
+      {
+        id: `owner-grade-${state.seasonYear}`,
+        day: state.currentDay,
+        dateStr: `Haziran ${state.seasonYear + 1}`,
+        category: 'milestone' as const,
+        headline: `🏛️ KULÜP SAHİBİ KARNESİ: ${evaluatedOwner.lastSeasonGrade ?? 'B'} (Yönetim Güveni: %${evaluatedOwner.confidence})`,
+        detail: evaluatedOwner.lastSeasonSummary,
+        teamIds: [state.userTeamId],
+        important: true,
+      },
       {
         id: `awards-${state.seasonYear}`,
         day: state.currentDay,

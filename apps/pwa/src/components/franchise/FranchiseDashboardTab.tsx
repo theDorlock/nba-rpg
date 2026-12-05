@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  buildOwnerExpectation,
   formatSeasonDate,
   getNextUserGame,
   getSortedConferenceStandings,
@@ -472,8 +473,74 @@ export function FranchiseDashboardTab({
         </section>
       </div>
 
-      {/* RIGHT COLUMN: Locker Room Chemistry + Injuries + Cap + Training */}
+      {/* RIGHT COLUMN: Owner Goals + Locker Room Chemistry + Injuries + Standings */}
       <div className="fr-col-side">
+        {(() => {
+          const owner = state.ownerExpectation ?? buildOwnerExpectation(state);
+          const confColor =
+            owner.confidence >= 70
+              ? 'var(--accent-green)'
+              : owner.confidence >= 45
+                ? 'var(--accent-gold)'
+                : 'var(--accent-red)';
+          const confLabel =
+            owner.confidence >= 75
+              ? 'Koltuk Sağlam'
+              : owner.confidence >= 50
+                ? 'İstikrarlı'
+                : owner.confidence >= 32
+                  ? 'Baskı Artıyor'
+                  : 'Koltuk Tehlikede!';
+          const overTax = cap.luxuryTaxBillM > owner.maxLuxuryTaxM;
+          const scoutsLeft = state.scoutingPointsLeft ?? 10;
+          return (
+            <section className="section-card fr-owner-card">
+              <div className="section-head">
+                <h2 className="section-title">🏛️ Kulüp Sahibi Hedefi</h2>
+                <span className="fr-status-pill" style={{ color: confColor, borderColor: confColor }}>
+                  %{owner.confidence} • {confLabel}
+                </span>
+              </div>
+
+              <div className="fr-info-row">
+                <span>Sezon Hedefi:</span>
+                <strong>{owner.goalLabel}</strong>
+              </div>
+              <div className="fr-info-row">
+                <span>Galibiyet İlerlemesi:</span>
+                <strong className="mono">
+                  {userStanding.wins} / {owner.targetWins} G
+                </strong>
+              </div>
+              <div className="fr-info-row">
+                <span>Lüks Vergisi Limiti:</span>
+                <strong className="mono" style={{ color: overTax ? 'var(--accent-red)' : 'var(--accent-green)' }}>
+                  ${cap.luxuryTaxBillM}M / ${owner.maxLuxuryTaxM}M {overTax ? '⚠️' : '✓'}
+                </strong>
+              </div>
+
+              <div className="fr-cap-bar-track" style={{ height: 7 }}>
+                <div className="fr-cap-bar-fill" style={{ width: `${owner.confidence}%`, background: confColor }} />
+              </div>
+
+              {owner.lastSeasonGrade && (
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Son Sezon Karnesi: <strong style={{ color: 'var(--accent-gold)' }}>{owner.lastSeasonGrade}</strong> — {owner.lastSeasonSummary}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="cta-secondary"
+                style={{ width: '100%', padding: '7px 10px', fontSize: 12 }}
+                onClick={() => onGoToTab('offseason')}
+              >
+                🔍 {state.seasonYear + 1} Mock Draft &amp; Scouting ({scoutsLeft} Hak)
+              </button>
+            </section>
+          );
+        })()}
+
         <section className="section-card">
           <div className="section-head">
             <h2 className="section-title">🧠 Soyunma Odası &amp; Kulüp Durumu</h2>

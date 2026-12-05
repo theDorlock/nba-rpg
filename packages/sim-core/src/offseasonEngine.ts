@@ -1,6 +1,6 @@
 import { SeededRng } from './rng';
 import { formatSeasonDate, generateRegularSeasonSchedule } from './scheduleGenerator';
-import { getTeamCapSummary } from './tradeEngine';
+import { getTeamCapSummary, getTeamStrategyProfile } from './tradeEngine';
 import {
   NBA_CBA,
   type DraftPick,
@@ -9,8 +9,12 @@ import {
   type FranchisePlayer,
   type FranchiseState,
   type FreeAgentOfferStatus,
+  type GmGradeLetter,
+  type OwnerExpectation,
+  type OwnerGoalKind,
   type PlayerSeasonStats,
   type ProgressionReportEntry,
+  type ProspectRiskTag,
   type SeasonAwards,
   type TeamStanding,
 } from './franchiseTypes';
@@ -449,7 +453,339 @@ export function runOffseasonProgression(state: FranchiseState): {
   return { players: nextPlayers, freeAgents: nextFAs, report };
 }
 
-/** Prepares Draft Lottery + 60-Pick 2-Round Draft Board with Real + Procedural Prospects */
+const SCOUT_STRENGTHS_BY_POS: Record<Position, string[]> = {
+  PG: ['Elit Pick & Roll Oyun Görüşü', 'Hızlı İlk Adım & Çembere Atak', 'Üst Düzey Top Baskısı & Çalma', 'Dış Şut & Spacing Tehdidi'],
+  SG: ['Catch & Shoot Üçlük Keskinliği', '3&D Kanat Savunma Çok Yönlülüğü', 'Orta Mesafe & Kendi Şutunu Yaratma', 'Geçiş Hücumu Patlayıcılığı'],
+  SF: ['İki Yönlü Kanat Fiziği', 'Switch Savunmasında 1-4 Tutabilme', 'Keskin Köşe Üçlüğü & Kat', 'İkincil Oyun Kurucu Vizyonu'],
+  PF: ['Stretch-4 Dış Şut & Ribaund', 'Yardım Savunması & Blok Zamanlaması', 'Pota Altı Fiziksel Sertlik', 'Modern Small-Ball 5 Potansiyeli'],
+  C: ['Elit Çember Koruma & Blok', 'Hücum Ribaundu & PnR Devrilme', 'Alçak Post Ayak Oyunları & Pas', 'Mobil Pick & Roll Drop Savunması'],
+};
+
+/**
+ * Generates the season's 68-prospect Draft Class on Day 1 with Scouting Fog of War:
+ * Unscouted prospects show realistic Mock Draft uncertainty ranges (`scoutOvrMin..Max`),
+ * hiding sleepers (`steal`) and overhyped risks (`bust_risk`) until scouted!
+ */
+export function generateSeasonDraftClass(
+  remainingProspectPool: FranchiseState['remainingProspectPool'],
+  draftYear: number,
+  seed: number,
+): { draftClass: DraftProspectItem[]; leftoverPool: FranchiseState['remainingProspectPool'] } {
+  const rng = new SeededRng(seed + draftYear * 4219);
+  const realMatching = remainingProspectPool.filter((p) => p.draftYear === draftYear);
+  const leftoverPool = remainingProspectPool.filter((p) => p.draftYear !== draftYear);
+
+  const archetypes: Record<Position, string[]> = {
+    PG: ['Oyun Kurucu', 'Skorer Guard', 'İki Yönlü Guard'],
+    SG: ['Keskin Şutör', '3&D Kanat', 'Patlayıcı Skorer'],
+    SF: ['İki Yönlü Forvet', 'Atletik Kanat', 'Point Forward'],
+    PF: ['Stretch 4', 'Pota Altı Güç', 'Çok Yönlü Uzun'],
+    C: ['Çember Koruyucu', 'Modern Pivot', 'Post Canavarı'],
+  };
+
+  const attachFogOfWar = (base: DraftProspectItem): DraftProspectItem => {
+    const roll = rng.next();
+    let riserTag: ProspectRiskTag = 'safe';
+    let trueOvr = base.ovr;
+    let truePot = base.potential;
+    let mockBias = 0;
+
+    if (roll < 0.16) {
+      // Hidden gem / sleeper: slightly undervalued on public mock boards!
+      riserTag = 'steal';
+      trueOvr = clamp(base.ovr + rng.int(2, 4), 62, 84);
+      truePot = clamp(base.potential + rng.int(2, 5), trueOvr + 5, 97);
+      mockBias = -rng.int(2, 4);
+    } else if (roll < 0.30) {
+      // Overhyped bust risk: looks better on mock board than true floor!
+      riserTag = 'bust_risk';
+      trueOvr = clamp(base.ovr - rng.int(2, 4), 59, 80);
+      truePot = clamp(base.potential - rng.int(3, 6), trueOvr + 3, 91);
+      mockBias = rng.int(2, 4);
+    } else if (roll < 0.48) {
+      riserTag = 'boom_bust';
+      mockBias = rng.int(-2, 2);
+    }
+
+    const perceivedOvr = clamp(trueOvr + mockBias, 58, 84);
+    const perceivedPot = clamp(truePot + mockBias, perceivedOvr + 3, 97);
+    const ovrSpread = rng.int(4, 6);
+    const potSpread = rng.int(5, 8);
+
+    return {
+      ...base,
+      ovr: trueOvr,
+      potential: truePot,
+      scoutedLevel: 0,
+      scoutOvrMin: clamp(perceivedOvr - ovrSpread, 55, 86),
+      scoutOvrMax: clamp(perceivedOvr + ovrSpread, 62, 92),
+      scoutPotMin: clamp(perceivedPot - potSpread, 62, 94),
+      scoutPotMax: clamp(perceivedPot + potSpread, 70, 99),
+      riserTag,
+      strengthsNote: rng.pick(SCOUT_STRENGTHS_BY_POS[base.pos]),
+    };
+  };
+
+  const rawList: DraftProspectItem[] = realMatching.map((p, idx) => {
+    const scaledOvr = clamp(Math.round(p.ovr + 14 - Math.min(10, idx * 0.14)), 62, 82);
+    const pot = clamp(scaledOvr + rng.int(7, 17), scaledOvr + 4, 96);
+    return attachFogOfWar({
+      id: `prospect-${draftYear}-real-${idx}`,
+      name: p.name,
+      pos: p.pos,
+      draftYear,
+      age: p.age,
+      heightIn: p.heightIn,
+      weightLbs: p.weightLbs,
+      ovr: scaledOvr,
+      potential: pot,
+      college: p.college || 'NCAA',
+      archetypeLabel: rng.pick(archetypes[p.pos]),
+    });
+  });
+
+  // Top up to 68 prospects for 2 full rounds + extras
+  const positions: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+  const usedNames = new Set(rawList.map((p) => p.name));
+  while (rawList.length < 68) {
+    const pos = rng.pick(positions);
+    let name = `${rng.pick(PROC_FIRST_NAMES)} ${rng.pick(PROC_LAST_NAMES)}`;
+    let guard = 0;
+    while (usedNames.has(name) && guard < 20) {
+      name = `${rng.pick(PROC_FIRST_NAMES)} ${rng.pick(PROC_LAST_NAMES)}`;
+      guard++;
+    }
+    usedNames.add(name);
+    const rankFactor = rawList.length;
+    const ovr = clamp(Math.round(79 - rankFactor * 0.24 + rng.range(-3, 3)), 60, 81);
+    const pot = clamp(ovr + rng.int(6, 16), ovr + 4, 95);
+    const hBase = pos === 'PG' ? 74 : pos === 'SG' ? 77 : pos === 'SF' ? 79 : pos === 'PF' ? 81 : 84;
+    const wBase = pos === 'PG' ? 190 : pos === 'SG' ? 205 : pos === 'SF' ? 220 : pos === 'PF' ? 236 : 252;
+    rawList.push(
+      attachFogOfWar({
+        id: `prospect-${draftYear}-gen-${rawList.length}`,
+        name,
+        pos,
+        draftYear,
+        age: rng.int(19, 22),
+        heightIn: hBase + rng.int(-2, 2),
+        weightLbs: wBase + rng.int(-12, 14),
+        ovr,
+        potential: pot,
+        college: rng.pick(PROC_COLLEGES),
+        archetypeLabel: rng.pick(archetypes[pos]),
+      }),
+    );
+  }
+
+  // Sort by PUBLIC Mock Draft consensus (midpoints of scout ranges), so true steals & busts stay hidden until scouted!
+  rawList.sort((a, b) => {
+    const aMid = ((a.scoutOvrMin ?? a.ovr) + (a.scoutOvrMax ?? a.ovr)) * 0.275 + ((a.scoutPotMin ?? a.potential) + (a.scoutPotMax ?? a.potential)) * 0.225;
+    const bMid = ((b.scoutOvrMin ?? b.ovr) + (b.scoutOvrMax ?? b.ovr)) * 0.275 + ((b.scoutPotMin ?? b.potential) + (b.scoutPotMax ?? b.potential)) * 0.225;
+    return bMid - aMid;
+  });
+
+  return { draftClass: rawList, leftoverPool };
+}
+
+/**
+ * Spends 1 Scouting Right to pierce the Draft Fog of War on a prospect:
+ *  - Level 0 -> 1: Narrows OVR/POT range to ±2 around TRUE rating & uncovers scouting strengths note.
+ *  - Level 1 -> 2: Full Private Workout — uncovers EXACT OVR/POT & exposes Steal/Bust risk tag!
+ */
+export function scoutDraftProspect(
+  state: FranchiseState,
+  prospectId: string,
+): { state: FranchiseState; ok: boolean; message: string } {
+  const left = state.scoutingPointsLeft ?? 10;
+  if (left <= 0) {
+    return { state, ok: false, message: 'Bu sezonki tüm Scouting haklarını (10/10) kullandın!' };
+  }
+  const target = state.draftClass.find((p) => p.id === prospectId && !p.draftedByTeamId);
+  if (!target) {
+    return { state, ok: false, message: 'Aday bulunamadı veya zaten draft edildi.' };
+  }
+  const curLvl = target.scoutedLevel ?? 0;
+  if (curLvl >= 2) {
+    return { state, ok: false, message: `${target.name} için tam rapor zaten açık.` };
+  }
+
+  const nextLvl: 1 | 2 = curLvl === 0 ? 1 : 2;
+  const nextClass = state.draftClass.map((p) => {
+    if (p.id !== prospectId) return p;
+    if (nextLvl === 1) {
+      return {
+        ...p,
+        scoutedLevel: 1 as const,
+        scoutOvrMin: clamp(p.ovr - 2, 55, 96),
+        scoutOvrMax: clamp(p.ovr + 2, 58, 98),
+        scoutPotMin: clamp(p.potential - 3, 60, 97),
+        scoutPotMax: clamp(p.potential + 3, 64, 99),
+      };
+    }
+    return {
+      ...p,
+      scoutedLevel: 2 as const,
+      scoutOvrMin: p.ovr,
+      scoutOvrMax: p.ovr,
+      scoutPotMin: p.potential,
+      scoutPotMax: p.potential,
+    };
+  });
+
+  const tagNote =
+    nextLvl === 2
+      ? target.riserTag === 'steal'
+        ? ' 💎 GİZLİ CEVHER!'
+        : target.riserTag === 'bust_risk'
+          ? ' ⚠️ BUST RİSKİ!'
+          : ''
+      : '';
+
+  return {
+    state: {
+      ...state,
+      draftClass: nextClass,
+      scoutingPointsLeft: left - 1,
+      updatedAt: Date.now(),
+    },
+    ok: true,
+    message:
+      nextLvl === 1
+        ? `🔍 ${target.name} gözlemlendi: ${clamp(target.ovr - 2, 55, 96)}–${clamp(target.ovr + 2, 58, 98)} OVR • ${target.strengthsNote}`
+        : `🏋️ ${target.name} Özel İdman Tamamlandı: Kesin ${target.ovr} OVR / ${target.potential} POT!${tagNote}`,
+  };
+}
+
+/** Builds the Club Owner's seasonal objective & Luxury Tax budget based on team strategy profile */
+export function buildOwnerExpectation(
+  state: FranchiseState,
+  prevConfidence = 74,
+  lastGrade?: GmGradeLetter,
+  lastSummary?: string,
+): OwnerExpectation {
+  const strategy = getTeamStrategyProfile(state, state.userTeamId);
+  const cap = getTeamCapSummary(state, state.userTeamId);
+
+  let goalKind: OwnerGoalKind;
+  let goalLabel: string;
+  let targetWins: number;
+  let maxLuxuryTaxM: number;
+
+  if (strategy.mode === 'contender') {
+    const elitePayroll = cap.payrollM >= NBA_CBA.LUXURY_TAX_M;
+    goalKind = elitePayroll ? 'title' : 'conf_finals';
+    goalLabel = elitePayroll ? '🏆 NBA Şampiyonluğu (52+ Galibiyet)' : '🥇 Konferans Finali (50+ Galibiyet)';
+    targetWins = elitePayroll ? 52 : 50;
+    maxLuxuryTaxM = Math.max(35, Math.round(cap.luxuryTaxBillM + 15));
+  } else if (strategy.mode === 'playoff') {
+    goalKind = 'playoffs';
+    goalLabel = '🎯 Playoff’a Kal (44+ Galibiyet)';
+    targetWins = 44;
+    maxLuxuryTaxM = Math.max(15, Math.round(cap.luxuryTaxBillM + 8));
+  } else {
+    goalKind = 'rebuild_youth';
+    goalLabel = '🏗️ Genç Çekirdek İnşası (28+ G & Lüks Vergisi Altı)';
+    targetWins = 28;
+    maxLuxuryTaxM = 0;
+  }
+
+  return {
+    seasonYear: state.seasonYear,
+    goalKind,
+    goalLabel,
+    targetWins,
+    maxLuxuryTaxM,
+    confidence: clamp(prevConfidence, 15, 100),
+    lastSeasonGrade: lastGrade,
+    lastSeasonSummary: lastSummary,
+  };
+}
+
+/** Evaluates the Club Owner's End-of-Season GM Grade (A+..F) and updates Board Confidence */
+export function evaluateOwnerSeasonGrade(
+  state: FranchiseState,
+  championTeamId: string,
+): OwnerExpectation {
+  const cur = state.ownerExpectation ?? buildOwnerExpectation(state);
+  const st = state.standings[state.userTeamId];
+  const wins = st?.wins ?? 0;
+  const cap = getTeamCapSummary(state, state.userTeamId);
+  const userSeries = state.playoffSeries.filter(
+    (s) => s.highSeedId === state.userTeamId || s.lowSeedId === state.userTeamId,
+  );
+  const maxRound = userSeries.length > 0 ? Math.max(...userSeries.map((s) => s.round)) : 0;
+  const wonTitle = championTeamId === state.userTeamId;
+
+  let score = 70; // 70 = B baseline
+  // Win delta vs target
+  score += clamp((wins - cur.targetWins) * 1.4, -22, 20);
+
+  // Postseason goal check
+  if (cur.goalKind === 'title') {
+    score += wonTitle ? 26 : maxRound >= 4 ? 10 : maxRound >= 3 ? 2 : maxRound >= 2 ? -8 : -18;
+  } else if (cur.goalKind === 'conf_finals') {
+    score += wonTitle ? 28 : maxRound >= 3 ? 14 : maxRound >= 2 ? 2 : -12;
+  } else if (cur.goalKind === 'playoffs') {
+    score += wonTitle ? 30 : maxRound >= 2 ? 16 : maxRound >= 1 ? 8 : -14;
+  } else if (cur.goalKind === 'rebuild_youth') {
+    const youngCore = state.players.filter((p) => p.teamId === state.userTeamId && p.age <= 24 && p.ovr >= 76).length;
+    score += Math.min(14, youngCore * 3.5);
+    if (maxRound >= 1) score += 12;
+  }
+
+  // Luxury Tax budget discipline
+  const overTaxM = Math.max(0, cap.luxuryTaxBillM - cur.maxLuxuryTaxM);
+  if (overTaxM > 0) {
+    score -= Math.min(18, overTaxM * 0.7);
+  } else if (cap.luxuryTaxBillM === 0 && cur.maxLuxuryTaxM === 0) {
+    score += 5;
+  }
+
+  let grade: GmGradeLetter;
+  let confDelta: number;
+  if (score >= 93) {
+    grade = 'A+';
+    confDelta = 15;
+  } else if (score >= 85) {
+    grade = 'A';
+    confDelta = 10;
+  } else if (score >= 77) {
+    grade = 'B+';
+    confDelta = 5;
+  } else if (score >= 68) {
+    grade = 'B';
+    confDelta = 1;
+  } else if (score >= 58) {
+    grade = 'C';
+    confDelta = -6;
+  } else if (score >= 46) {
+    grade = 'D';
+    confDelta = -14;
+  } else {
+    grade = 'F';
+    confDelta = -22;
+  }
+
+  const taxNote =
+    overTaxM > 0
+      ? `Lüks vergisi bütçesi $${overTaxM.toFixed(1)}M aşıldı.`
+      : 'Bütçe disiplini korundu.';
+  const resultNote = wonTitle
+    ? 'NBA Şampiyonluğu yönetim kurulunu mest etti!'
+    : wins >= cur.targetWins
+      ? `Hedef galibiyet (${cur.targetWins}G) yakalandı (${wins}G).`
+      : `Hedefin gerisinde kalındı (${wins}G / ${cur.targetWins}G).`;
+
+  return {
+    ...cur,
+    confidence: clamp(cur.confidence + confDelta, 15, 100),
+    lastSeasonGrade: grade,
+    lastSeasonSummary: `${resultNote} ${taxNote}`,
+  };
+}
+
+/** Prepares Draft Lottery + 60-Pick 2-Round Draft Board (preserving all in-season Scouting!) */
 export function prepareOffseasonDraft(state: FranchiseState): FranchiseState {
   const draftYear = state.seasonYear + 1;
   const rng = new SeededRng(state.seed + draftYear * 3137);
@@ -519,70 +855,14 @@ export function prepareOffseasonDraft(state: FranchiseState): FranchiseState {
   pushRound(1, round1OriginalOrder);
   pushRound(2, round2OriginalOrder);
 
-  // 2. Build 65-player Draft Class (real prospects for 2027 & 2028 first, topped up procedurally)
-  const realMatching = state.remainingProspectPool.filter((p) => p.draftYear === draftYear);
-  const leftoverPool = state.remainingProspectPool.filter((p) => p.draftYear !== draftYear);
-
-  const archetypes: Record<Position, string[]> = {
-    PG: ['Oyun Kurucu', 'Skorer Guard', 'İki Yönlü Guard'],
-    SG: ['Keskin Şutör', '3&D Kanat', 'Patlayıcı Skorer'],
-    SF: ['İki Yönlü Forvet', 'Atletik Kanat', 'Point Forward'],
-    PF: ['Stretch 4', 'Pota Altı Güç', 'Çok Yönlü Uzun'],
-    C: ['Çember Koruyucu', 'Modern Pivot', 'Post Canavarı'],
-  };
-
-  const draftClass: DraftProspectItem[] = realMatching.map((p, idx) => {
-    // Boost top prospects slightly to realistic NBA rookie OVR (68..81) with high potential
-    const scaledOvr = clamp(Math.round(p.ovr + 14 - Math.min(10, idx * 0.14)), 62, 82);
-    const pot = clamp(scaledOvr + rng.int(7, 17), scaledOvr + 4, 96);
-    return {
-      id: `prospect-${draftYear}-real-${idx}`,
-      name: p.name,
-      pos: p.pos,
-      draftYear,
-      age: p.age,
-      heightIn: p.heightIn,
-      weightLbs: p.weightLbs,
-      ovr: scaledOvr,
-      potential: pot,
-      college: p.college || 'NCAA',
-      archetypeLabel: rng.pick(archetypes[p.pos]),
-    };
-  });
-
-  // Top up to 68 prospects for 2 full rounds + extras
-  const positions: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
-  const usedNames = new Set(draftClass.map((p) => p.name));
-  while (draftClass.length < 68) {
-    const pos = rng.pick(positions);
-    let name = `${rng.pick(PROC_FIRST_NAMES)} ${rng.pick(PROC_LAST_NAMES)}`;
-    let guard = 0;
-    while (usedNames.has(name) && guard < 20) {
-      name = `${rng.pick(PROC_FIRST_NAMES)} ${rng.pick(PROC_LAST_NAMES)}`;
-      guard++;
-    }
-    usedNames.add(name);
-    const rankFactor = draftClass.length;
-    const ovr = clamp(Math.round(79 - rankFactor * 0.24 + rng.range(-3, 3)), 60, 81);
-    const pot = clamp(ovr + rng.int(6, 16), ovr + 4, 95);
-    const hBase = pos === 'PG' ? 74 : pos === 'SG' ? 77 : pos === 'SF' ? 79 : pos === 'PF' ? 81 : 84;
-    const wBase = pos === 'PG' ? 190 : pos === 'SG' ? 205 : pos === 'SF' ? 220 : pos === 'PF' ? 236 : 252;
-    draftClass.push({
-      id: `prospect-${draftYear}-gen-${draftClass.length}`,
-      name,
-      pos,
-      draftYear,
-      age: rng.int(19, 22),
-      heightIn: hBase + rng.int(-2, 2),
-      weightLbs: wBase + rng.int(-12, 14),
-      ovr,
-      potential: pot,
-      college: rng.pick(PROC_COLLEGES),
-      archetypeLabel: rng.pick(archetypes[pos]),
-    });
+  // 2. Reuse Day-1 pre-generated Draft Class (preserves all user scouting!) or build fresh if legacy save
+  let draftClass = state.draftClass;
+  let leftoverPool = state.remainingProspectPool;
+  if (draftClass.length === 0 || draftClass[0]?.draftYear !== draftYear) {
+    const gen = generateSeasonDraftClass(state.remainingProspectPool, draftYear, state.seed);
+    draftClass = gen.draftClass;
+    leftoverPool = gen.leftoverPool;
   }
-
-  draftClass.sort((a, b) => b.ovr * 0.55 + b.potential * 0.45 - (a.ovr * 0.55 + a.potential * 0.45));
 
   const lotTopTeam = state.teams.find((t) => t.id === draftOrder[0]?.teamId);
   const nextNews = [
@@ -1091,6 +1371,13 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
     }
   }
 
+  const nextSeed = rng.int(1, 0x7fffffff);
+  const { draftClass: nextDraftClass, leftoverPool: nextRemainingPool } = generateSeasonDraftClass(
+    cur.remainingProspectPool,
+    nextYear + 1,
+    nextSeed,
+  );
+
   const seasonLabel = `${nextYear}-${String((nextYear + 1) % 100).padStart(2, '0')}`;
   const news = [
     {
@@ -1099,13 +1386,13 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
       dateStr: formatSeasonDate(nextYear, 1),
       category: 'milestone' as const,
       headline: `🏀 ${seasonLabel} NBA SEZONU BAŞLADI! (82 Maçlık Yeni Maraton)`,
-      detail: `Takas Son Günü: ${formatSeasonDate(nextYear, NBA_CBA.TRADE_DEADLINE_DAY)}`,
+      detail: `Takas Son Günü: ${formatSeasonDate(nextYear, NBA_CBA.TRADE_DEADLINE_DAY)} • 10 yeni Scouting hakkın yenilendi!`,
       important: true,
     },
     ...cur.news,
   ].slice(0, 120);
 
-  return {
+  const nextBaseState: FranchiseState = {
     ...cur,
     seasonYear: nextYear,
     phase: 'regular_season',
@@ -1122,7 +1409,7 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
     seasonStartOvr,
     playIn: null,
     playoffSeries: [],
-    draftClass: [],
+    draftClass: nextDraftClass,
     draftOrder: [],
     draftCurrentIndex: 0,
     faMarket: {},
@@ -1134,8 +1421,21 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
     customStarterIds: cleanedStarters,
     customMinutesMap: cleanedMinutesMap,
     inbox: [],
+    scoutingPointsLeft: 10,
+    remainingProspectPool: nextRemainingPool,
     news,
-    seed: rng.int(1, 0x7fffffff),
+    seed: nextSeed,
     updatedAt: Date.now(),
+  };
+
+  const prevOwner = cur.ownerExpectation;
+  return {
+    ...nextBaseState,
+    ownerExpectation: buildOwnerExpectation(
+      nextBaseState,
+      prevOwner?.confidence ?? 74,
+      prevOwner?.lastSeasonGrade,
+      prevOwner?.lastSeasonSummary,
+    ),
   };
 }

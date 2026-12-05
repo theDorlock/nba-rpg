@@ -236,6 +236,8 @@ export interface PlayoffSeries {
   gameIds: string[];
 }
 
+export type ProspectRiskTag = 'steal' | 'bust_risk' | 'boom_bust' | 'safe';
+
 export interface DraftProspectItem {
   id: string;
   name: string;
@@ -250,6 +252,28 @@ export interface DraftProspectItem {
   archetypeLabel: string;
   draftedByTeamId?: string;
   pickNumber?: number;
+  /** Scouting Fog of War (0: Unscouted range, 1: Basic report, 2: Exact Workout + Risk tag) */
+  scoutedLevel?: 0 | 1 | 2;
+  scoutOvrMin?: number;
+  scoutOvrMax?: number;
+  scoutPotMin?: number;
+  scoutPotMax?: number;
+  riserTag?: ProspectRiskTag;
+  strengthsNote?: string;
+}
+
+export type OwnerGoalKind = 'title' | 'conf_finals' | 'playoffs' | 'play_in' | 'rebuild_youth';
+export type GmGradeLetter = 'A+' | 'A' | 'B+' | 'B' | 'C' | 'D' | 'F';
+
+export interface OwnerExpectation {
+  seasonYear: number;
+  goalKind: OwnerGoalKind;
+  goalLabel: string;
+  targetWins: number;
+  maxLuxuryTaxM: number;
+  confidence: number; // 0..100 board trust / job security
+  lastSeasonGrade?: GmGradeLetter;
+  lastSeasonSummary?: string;
 }
 
 export interface DraftPickSlot {
@@ -403,6 +427,10 @@ export interface FranchiseState {
   customMinutesMap?: Record<string, number>;
   /** Back-to-Back Load Management toggle: trims starter/vet minutes on B2B games and cuts B2B injury risk by 40% */
   loadManagementB2B?: boolean;
+  /** Seasonal Scouting Budget (10 rights/season) to pierce Draft Fog of War */
+  scoutingPointsLeft?: number;
+  /** Club Owner seasonal objective, Luxury Tax limit, Board Confidence & End-of-Season GM Grade */
+  ownerExpectation?: OwnerExpectation;
   /** Unseen real prospects pool carried across seasons (for 2027, 2028) */
   remainingProspectPool: Array<{
     name: string;

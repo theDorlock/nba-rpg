@@ -15,6 +15,7 @@ import {
   offerFreeAgentContract,
   prepareOffseasonDraft,
   resolveInboxDecision,
+  scoutDraftProspect,
   simDays,
   simDraftToUserOrEnd,
   simSingleScheduledGame,
@@ -461,6 +462,16 @@ export default function App() {
     }));
   };
 
+  const handleScoutProspect = (prospectId: string): string => {
+    if (!franchise) return '';
+    const res = scoutDraftProspect(franchise, prospectId);
+    if (res.ok) {
+      setFranchise(res.state);
+      void saveFranchise(res.state).then(() => refreshSavedList());
+    }
+    return res.message;
+  };
+
   return (
     <div className="fm-app-shell">
       {snapshot ? (
@@ -552,6 +563,7 @@ export default function App() {
           onStartDraft={() => updateFranchise(prepareOffseasonDraft)}
           onDraftSelect={(prospectId) => updateFranchise((prev) => makeDraftSelection(prev, prospectId))}
           onSimDraft={(stopAtUser) => updateFranchise((prev) => simDraftToUserOrEnd(prev, stopAtUser))}
+          onScoutProspect={handleScoutProspect}
           onEnterFreeAgency={() => updateFranchise(enterFreeAgency)}
           onOfferFreeAgent={handleOfferFreeAgent}
           onAdvanceFaDay={() => updateFranchise(advanceFreeAgencyDay)}
