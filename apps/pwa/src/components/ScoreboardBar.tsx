@@ -31,6 +31,9 @@ export function ScoreboardBar({
   onOpenBoxScore,
 }: ScoreboardBarProps) {
   const qLabel = snapshot.quarter <= 4 ? `Q${snapshot.quarter}` : `OT${snapshot.quarter - 4}`;
+  const bonusLimit = snapshot.quarter > 4 ? 4 : 5;
+  const homeInBonus = (snapshot.awayQuarterFouls ?? 0) >= bonusLimit;
+  const awayInBonus = (snapshot.homeQuarterFouls ?? 0) >= bonusLimit;
 
   return (
     <header className="scoreboard">
@@ -40,6 +43,11 @@ export function ScoreboardBar({
           <span className={`sb-abbrev ${snapshot.userSide === 'home' ? 'user-team' : ''}`}>
             {snapshot.homeTeam.abbrev}
           </span>
+          {homeInBonus && (
+            <span style={{ fontSize: 8.5, fontWeight: 800, color: '#facc15', background: 'rgba(250,204,21,0.16)', padding: '1px 4px', borderRadius: 4 }}>
+              BONUS
+            </span>
+          )}
           <span className="sb-score">{snapshot.homeScore}</span>
         </div>
 
@@ -47,6 +55,11 @@ export function ScoreboardBar({
 
         <div className="sb-team">
           <span className="sb-score">{snapshot.awayScore}</span>
+          {awayInBonus && (
+            <span style={{ fontSize: 8.5, fontWeight: 800, color: '#facc15', background: 'rgba(250,204,21,0.16)', padding: '1px 4px', borderRadius: 4 }}>
+              BONUS
+            </span>
+          )}
           <span className={`sb-abbrev ${snapshot.userSide === 'away' ? 'user-team' : ''}`}>
             {snapshot.awayTeam.abbrev}
           </span>

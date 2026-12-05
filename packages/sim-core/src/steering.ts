@@ -125,8 +125,9 @@ export function computeTeamDefensiveTargets(
       };
     }
 
-    // Drop Coverage: Center (slot 4) anchors deep near the rim/paint!
-    if (directives.scheme === 'drop' && def.pos === 'C' && !man.hasBall) {
+    // Drop Coverage: Anchor slot 4 (tallest/rim-protecting big, works in small-ball too!) deep near the paint!
+    const isDropAnchor = idx === defenseDots.length - 1 || def.pos === 'C';
+    if (directives.scheme === 'drop' && isDropAnchor && !man.hasBall) {
       const anchorX = offenseSide === 'home' ? 81.5 : COURT_W - 81.5;
       const anchorY = 25 + (ballPos.y - 25) * 0.25;
       return { x: anchorX, y: clamp(anchorY, 16, 34) };
@@ -164,7 +165,8 @@ export function computeTeamDefensiveTargets(
 }
 
 /**
- * Smooth steering with fast Transition sprints, calm readable Set pacing,
+ * Smooth steering with real player Speed attribute differentiation,
+ * authentic physical screen snag resistance, fast Transition sprints,
  * and guaranteed hard positional separation (4.2ft) so dots NEVER overlap!
  */
 export function stepDotSteering(
@@ -174,14 +176,28 @@ export function stepDotSteering(
   isTransition: boolean,
 ): void {
   const minSep = 4.6;
+  const activeScreeners = dots.filter((d) => d.isScreening);
 
   for (let i = 0; i < dots.length; i++) {
     const d = dots[i];
     const t = targets[i];
     if (!t) continue;
 
-    const baseSpeed = isTransition ? 44.0 : 18.0;
-    const maxSpeed = baseSpeed + (d.energy / 100) * (isTransition ? 8.0 : 4.5);
+    // Differentiate actual player speed (55-speed Center ~0.82x vs 95-speed Guard ~1.18x)
+    const speedStat = d.speed ?? 75;
+    const speedScale = clamp(0.68 + (speedStat / 100) * 0.52, 0.78, 1.22);
+    const baseSpeed = (isTransition ? 43.0 : 17.5) * speedScale;
+    let maxSpeed = baseSpeed + (d.energy / 100) * (isTransition ? 7.5 : 4.2);
+
+    // Physical Screen Snag: an opposing defender fighting through an active screen slows down!
+    if (!d.isScreening && activeScreeners.length > 0) {
+      for (const scr of activeScreeners) {
+        if (scr.teamSide !== d.teamSide && dist(d, scr) < 5.5) {
+          maxSpeed *= 0.52;
+          break;
+        }
+      }
+    }
 
     const dx = t.x - d.x;
     const dy = t.y - d.y;
@@ -208,17 +224,24 @@ export function stepDotSteering(
       const ox = b.x - a.x;
       const oy = b.y - a.y;
       const currentDist = Math.hypot(ox, oy);
-      const pairMinSep = a.isScreening || b.isScreening ? 3.8 : minSep;
+      // Keep solid body presence on active screens (teammates can rub tighter at 4.0ft, opponents bounce off at 4.9ft!)
+      const sameTeam = a.teamSide === b.teamSide;
+      const hasScreen = a.isScreening || b.isScreening;
+      const pairMinSep = hasScreen ? (sameTeam ? 4.0 : 4.9) : minSep;
 
       if (currentDist < pairMinSep && currentDist > 0.001) {
         const overlap = pairMinSep - currentDist;
         const nx = ox / currentDist;
         const ny = oy / currentDist;
-        const push = overlap * 6.5;
-        a.vx -= nx * push;
-        a.vy -= ny * push;
-        b.vx += nx * push;
-        b.vy += ny * push;
+        const push = overlap * (hasScreen && !sameTeam ? 9.0 : 6.5);
+        if (!a.isScreening) {
+          a.vx -= nx * push;
+          a.vy -= ny * push;
+        }
+        if (!b.isScreening) {
+          b.vx += nx * push;
+          b.vy += ny * push;
+        }
       }
     }
   }

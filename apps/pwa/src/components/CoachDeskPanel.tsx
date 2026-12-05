@@ -349,7 +349,9 @@ export function CoachDeskPanel({
                     onChange={(e) =>
                       onChangeTactics({
                         stopperDefenderId: e.target.value || null,
-                        stopperTargetId: e.target.value ? oppOnCourt[0]?.playerId ?? null : null,
+                        stopperTargetId: e.target.value
+                          ? (snapshot.userTactics.stopperTargetId ?? oppOnCourt[0]?.playerId ?? null)
+                          : null,
                       })
                     }
                   >
@@ -362,6 +364,22 @@ export function CoachDeskPanel({
                   </select>
                 </div>
               </div>
+              {snapshot.userTactics.stopperDefenderId && (
+                <div className="field" style={{ marginTop: 6 }}>
+                  <label>🎯 Kimi Kilitlesin? (Stopper Hedefi)</label>
+                  <select
+                    className="select select-sm"
+                    value={snapshot.userTactics.stopperTargetId ?? ''}
+                    onChange={(e) => onChangeTactics({ stopperTargetId: e.target.value || null })}
+                  >
+                    {oppOnCourt.map((p) => (
+                      <option key={p.playerId} value={p.playerId}>
+                        #{p.jersey} {p.shortName} ({p.pts}S{p.hotCold === 'hot' ? ' 🔥' : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             {/* Quick Call NBA Playbook Row (Categorized + Live Defense Counter Highlight!) */}

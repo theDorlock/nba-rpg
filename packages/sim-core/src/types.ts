@@ -358,6 +358,7 @@ export interface CourtDot {
   isDoubleTeamed: boolean;
   primaryColor: string;
   secondaryColor: string;
+  speed?: number;
   trail: TrailSample[];
 }
 
@@ -457,4 +458,6 @@ export interface CoachMatchSnapshot {
   homeBox: PlayerBoxScore[];
   awayBox: PlayerBoxScore[];
   possessionCount: number;
+  homeQuarterFouls?: number;
+  awayQuarterFouls?: number;
 }

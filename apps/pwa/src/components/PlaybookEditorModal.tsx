@@ -443,13 +443,30 @@ export function PlaybookEditorModal({
 
   const buildCurrentPlay = (): CustomPlay => {
     const isEditingCustom = existingPlays.some((p) => p.id === selectedId && !p.isBuiltIn);
+    const lastStep = steps[steps.length - 1];
+    const shooterSlot = lastStep.ballSlot;
+    const endPt = lastStep.coords[shooterSlot] ?? { x: 80, y: 25 };
+    const distRim = Math.hypot(endPt.x - 88.75, endPt.y - 25);
+    const totalScreens = steps.reduce((sum, st) => sum + getStepScreeners(st).length, 0);
+    const inferredCounters: Array<'man' | 'zone_23' | 'switch' | 'drop' | 'press'> = [];
+    if (distRim > 23.5) {
+      inferredCounters.push('zone_23', 'drop');
+    } else if (distRim <= 10.5) {
+      inferredCounters.push('switch', 'press');
+    } else {
+      inferredCounters.push('drop');
+    }
+    if (totalScreens >= 2 && !inferredCounters.includes('man')) {
+      inferredCounters.push('man');
+    }
     return {
       id: isEditingCustom ? selectedId : `custom-${Date.now()}`,
       name: name.trim() || 'Özel Set',
       description: 'Koç tahtasında tasarlanan özel hücum seti.',
       category: 'Özel Setim',
+      counters: inferredCounters,
       steps: cloneSteps(steps),
-      shooterSlot: steps[steps.length - 1].ballSlot,
+      shooterSlot,
       isBuiltIn: false,
     };
   };

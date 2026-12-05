@@ -11,7 +11,7 @@ import {
   type Vec2,
 } from './plays';
 import { BUILTIN_CUSTOM_PLAYS } from './customPlays';
-import { getEffectiveComposites } from './ratings';
+import { getEffectiveComposites, hasBadge } from './ratings';
 import { SeededRng } from './rng';
 import { computeTeamDefensiveTargets, getZone23Anchors, stepDotSteering } from './steering';
 import type {
@@ -67,12 +67,17 @@ interface PlannedCoachPossession {
   defenderSlot: number;
   shotZone: ShotZone;
   shotQuality: 'open' | 'contested' | 'heavy';
-  outcome: 'make' | 'miss' | 'turnover' | 'foul_ft';
+  outcome: 'make' | 'miss' | 'turnover' | 'foul_ft' | 'foul_floor';
   isSteal: boolean;
   isBlock: boolean;
   isAndOne: boolean;
   isIntentionalFoul?: boolean;
   isFoulUpThree?: boolean;
+  isShotClockViolation?: boolean;
+  isReadReact?: boolean;
+  manualPlayOverused?: boolean;
+  baseTacticalMod: number;
+  isClutch: boolean;
   points: number;
   ftResults: boolean[]; // Exact per-free-throw make/miss booleans!
   offRebound: boolean;
@@ -167,6 +172,9 @@ export class CoachMatchEngine {
   private activeTalkBonus: TimeoutTalkType | null = null;
 
   private queuedCustomPlay: CustomPlay | null = null;
+  private manualPlayCalls = new Map<string, number>();
+  private homeQuarterFouls = 0;
+  private awayQuarterFouls = 0;
   private pendingSubs: Array<{ outId: string; inId: string }> = [];
   private lastPlayBySide: Record<TeamSide, PlayType | null> = { home: null, away: null };
   private lastBuiltinIdBySide: Record<TeamSide, string | null> = { home: null, away: null };
@@ -653,6 +661,8 @@ export class CoachMatchEngine {
       homeBox,
       awayBox,
       possessionCount: this.possessionCount,
+      homeQuarterFouls: this.homeQuarterFouls,
+      awayQuarterFouls: this.awayQuarterFouls,
     };
   }
 
@@ -943,43 +953,31 @@ export class CoachMatchEngine {
           this.screenVisuals = [];
           this.planPhase = 'flight';
           this.flightElapsed = 0;
-          this.flightStart = { x: this.ball.x, y: this.ball.y };
           const hoop = getAttackHoop(plan.offenseSide);
 
-          // Exact 2PT/3PT visual-to-commentary reconciliation at shot release!
-          if (plan.outcome !== 'turnover') {
-            const shooterPlayer = plan.offenseOrder[plan.shooterSlot] ?? plan.offenseOrder[0];
-            const shooterDot = offDots.find((d) => d.playerId === shooterPlayer.id);
-            if (shooterDot) {
-              const outside3 = isOutsideThreePointArc(shooterDot, plan.offenseSide);
-              const distToHoop = Math.hypot(shooterDot.x - hoop.x, shooterDot.y - hoop.y);
-              const was3 = plan.shotZone === 'corner3' || plan.shotZone === 'top3';
-              if (was3 && !outside3) {
-                plan.shotZone = distToHoop <= 8.5 ? 'rim' : distToHoop <= 13 ? 'floater' : 'mid';
-                if (plan.outcome === 'make') plan.points = 2;
-                if (plan.outcome === 'foul_ft' && plan.ftResults.length === 3) plan.ftResults = plan.ftResults.slice(0, 2);
-              } else if (!was3 && outside3) {
-                const inCorner = plan.offenseSide === 'home' ? shooterDot.x >= 80 : shooterDot.x <= 14;
-                plan.shotZone = inCorner ? 'corner3' : 'top3';
-                if (plan.outcome === 'make') plan.points = 3;
-              }
-            }
-          }
+          // === STAGE 2 LIVE READ-AND-REACT + REAL 2D DEFENDER-DISTANCE SHOT RESOLUTION ===
+          this.resolveLiveReadAndReact(plan, offDots, defDots);
+          this.flightStart = { x: this.ball.x, y: this.ball.y };
 
           if (plan.outcome === 'turnover') {
-            const stealer = plan.defenseOrder[plan.defenderSlot] ?? plan.defenseOrder[0];
-            const stealDot = defDots.find((d) => d.playerId === stealer.id) ?? defDots[0];
-            this.flightEnd = { x: stealDot.x, y: stealDot.y };
-            this.flightDuration = 0.4;
+            if (plan.isShotClockViolation) {
+              this.flightEnd = { x: this.flightStart.x, y: this.flightStart.y };
+              this.flightDuration = 0.28;
+            } else {
+              const stealer = plan.defenseOrder[plan.defenderSlot] ?? plan.defenseOrder[0];
+              const stealDot = defDots.find((d) => d.playerId === stealer.id) ?? defDots[0];
+              this.flightEnd = { x: stealDot.x, y: stealDot.y };
+              this.flightDuration = 0.4;
+            }
             this.ball.isShot = false;
-          } else if (plan.outcome === 'foul_ft') {
-            // Whistle right on the shot attempt! Brief 0.25s contest before going to the FT line!
+          } else if (plan.outcome === 'foul_ft' || plan.outcome === 'foul_floor') {
+            // Whistle right on contact! Brief 0.24s beat before FT line or side inbound!
             this.flightEnd = {
-              x: this.flightStart.x * 0.7 + hoop.x * 0.3,
-              y: this.flightStart.y * 0.7 + hoop.y * 0.3,
+              x: this.flightStart.x * 0.78 + hoop.x * 0.22,
+              y: this.flightStart.y * 0.78 + hoop.y * 0.22,
             };
-            this.flightDuration = 0.25;
-            this.ball.isShot = true;
+            this.flightDuration = 0.24;
+            this.ball.isShot = plan.outcome === 'foul_ft' && !plan.isIntentionalFoul && !plan.isFoulUpThree;
           } else if (plan.isBlock) {
             const blocker = plan.defenseOrder[plan.defenderSlot] ?? plan.defenseOrder[4] ?? plan.defenseOrder[0];
             const blockDot = defDots.find((d) => d.playerId === blocker.id) ?? defDots[0];
@@ -1000,7 +998,7 @@ export class CoachMatchEngine {
         }
       }
     } else if (this.planPhase === 'flight') {
-      if (plan.outcome === 'turnover') {
+      if (plan.outcome === 'turnover' && !plan.isShotClockViolation) {
         const stealer = plan.defenseOrder[plan.defenderSlot] ?? plan.defenseOrder[0];
         const stealDot = defDots.find((d) => d.playerId === stealer.id);
         if (stealDot) {
@@ -1375,14 +1373,18 @@ export class CoachMatchEngine {
 
   private pickBestLineup(side: TeamSide, isOpeningTip: boolean): Player[] {
     const roster = side === 'home' ? this.homeRoster : this.awayRoster;
+    const isClutch = this.quarter >= 4 && this.clockSec <= 300;
     const candidates = roster
       .filter((p) => (this.boxMap.get(p.id)?.pf ?? 0) < 6)
       .map((p) => {
         const b = this.boxMap.get(p.id)!;
         const foulLimit = this.quarter <= 2 ? 3 : this.quarter === 3 ? 4 : 5;
-        const foulPen = b.pf >= foulLimit ? -24 : 0;
-        const fatiguePen = isOpeningTip ? 0 : (b.energy - 80) * 0.5;
-        return { p, score: p.ovr + fatiguePen + foulPen };
+        const foulPen = b.pf >= foulLimit ? -28 : 0;
+        // Stronger mid-game rest curve so starters realistically play ~33-36 min instead of 42+ min
+        const fatigueScale = isClutch ? 0.35 : 0.78;
+        const fatiguePen = isOpeningTip ? 0 : (b.energy - 83) * fatigueScale;
+        const minLoadPen = !isOpeningTip && !isClutch && b.minSec > 1800 ? -6 : 0;
+        return { p, score: p.ovr + fatiguePen + foulPen + minLoadPen };
       })
       .sort((a, b) => b.score - a.score);
 
@@ -1401,6 +1403,16 @@ export class CoachMatchEngine {
   private syncOnCourtFlags(): void {
     const activeIds = new Set([...this.homeOnCourt.map((p) => p.id), ...this.awayOnCourt.map((p) => p.id)]);
     for (const b of this.boxMap.values()) b.isOnCourt = activeIds.has(b.playerId);
+
+    // Clear stale Stopper IDs if defender or target is no longer on the court
+    const userOn = this.config.userSide === 'home' ? this.homeOnCourt : this.awayOnCourt;
+    const oppOn = this.config.userSide === 'home' ? this.awayOnCourt : this.homeOnCourt;
+    if (this.userTactics.stopperDefenderId && !userOn.some((p) => p.id === this.userTactics.stopperDefenderId)) {
+      this.userTactics.stopperDefenderId = null;
+      this.userTactics.stopperTargetId = null;
+    } else if (this.userTactics.stopperTargetId && !oppOn.some((p) => p.id === this.userTactics.stopperTargetId)) {
+      this.userTactics.stopperTargetId = oppOn[0]?.id ?? null;
+    }
   }
 
   private initDotsForCurrentLineups(): void {
@@ -1430,6 +1442,7 @@ export class CoachMatchEngine {
         isDoubleTeamed: false,
         primaryColor: team.primaryColor,
         secondaryColor: team.secondaryColor,
+        speed: p.stats.speed,
         trail: prev?.trail ?? [],
       };
     };
@@ -1440,20 +1453,247 @@ export class CoachMatchEngine {
     ];
   }
 
+  /**
+   * Stage 2 Live Read-and-React Decision Point (runs right at release on the real 2D court!):
+   *  1. Measures ACTUAL distance from shooter to nearest live defender.
+   *  2. If crowded/double-teamed AND a teammate is wide open (>6.3ft), ball-handler makes
+   *     a live Read-and-React kickout/dump-off pass (visible fading pass arrow!).
+   *  3. Computes TRUE shotZone, TRUE shotQuality (open/contested/heavy), and rolls final
+   *     shot/block/foul outcome from actual 2D court spacing (zero 15ft ghost blocks!).
+   */
+  private resolveLiveReadAndReact(plan: PlannedCoachPossession, offDots: CourtDot[], defDots: CourtDot[]): void {
+    if (
+      plan.outcome === 'turnover' ||
+      plan.outcome === 'foul_floor' ||
+      plan.isIntentionalFoul ||
+      plan.isFoulUpThree ||
+      plan.isShotClockViolation
+    ) {
+      return;
+    }
+
+    const hoop = getAttackHoop(plan.offenseSide);
+    const findDot = (playerId: string) => offDots.find((d) => d.playerId === playerId);
+    const nearestDef = (pt: Vec2): { dist: number; defDot: CourtDot | null; defSlot: number } => {
+      let best = Infinity;
+      let bestDot: CourtDot | null = null;
+      let bestSlot = 0;
+      for (const dd of defDots) {
+        const d = Math.hypot(dd.x - pt.x, dd.y - pt.y);
+        if (d < best) {
+          best = d;
+          bestDot = dd;
+          const idx = plan.defenseOrder.findIndex((p) => p.id === dd.playerId);
+          bestSlot = idx >= 0 ? idx : 0;
+        }
+      }
+      return { dist: best, defDot: bestDot, defSlot: bestSlot };
+    };
+
+    let shooterSlot = plan.shooterSlot;
+    let shooter = plan.offenseOrder[shooterSlot] ?? plan.offenseOrder[0];
+    let shooterDot = findDot(shooter.id);
+    if (!shooterDot) return;
+
+    const initialDef = nearestDef(shooterDot);
+
+    // === LIVE READ-AND-REACT KICKOUT / DUMP-OFF ===
+    if (initialDef.dist < 4.2 || plan.isDoubleTeamed) {
+      let bestOpenSlot = -1;
+      let bestOpenScore = -1;
+      let bestOpenDot: CourtDot | null = null;
+
+      for (let i = 0; i < plan.offenseOrder.length; i++) {
+        if (i === shooterSlot) continue;
+        const cand = plan.offenseOrder[i];
+        const candDot = findDot(cand.id);
+        if (!candDot) continue;
+        // Must be in frontcourt
+        const inFrontcourt = plan.offenseSide === 'home' ? candDot.x > 52 : candDot.x < 42;
+        if (!inFrontcourt) continue;
+        const candDef = nearestDef(candDot);
+        if (candDef.dist < 6.3) continue;
+        const is3 = isOutsideThreePointArc(candDot, plan.offenseSide);
+        const distRim = Math.hypot(candDot.x - hoop.x, candDot.y - hoop.y);
+        const skill = is3 ? (cand.stats.topThree + cand.stats.cornerThree) / 2 : distRim < 11 ? cand.stats.layup : cand.stats.midRange;
+        const openScore = candDef.dist * 6 + skill * 0.65;
+        if (openScore > bestOpenScore) {
+          bestOpenScore = openScore;
+          bestOpenSlot = i;
+          bestOpenDot = candDot;
+        }
+      }
+
+      if (bestOpenSlot >= 0 && bestOpenDot) {
+        const visionProb = clamp(
+          0.26 + (shooter.stats.passVision / 100) * 0.44 + (plan.isDoubleTeamed ? 0.24 : 0),
+          0.25,
+          0.86,
+        );
+        if (this.rng.chance(visionProb)) {
+          // Execute live Read-and-React pass to the wide-open teammate!
+          this.fadingPasses.push({
+            fromX: shooterDot.x,
+            fromY: shooterDot.y,
+            toX: bestOpenDot.x,
+            toY: bestOpenDot.y,
+            age: 0,
+          });
+          plan.assisterSlot = shooterSlot;
+          plan.shooterSlot = bestOpenSlot;
+          plan.isDoubleTeamed = false;
+          plan.isReadReact = true;
+          shooterSlot = bestOpenSlot;
+          shooter = plan.offenseOrder[shooterSlot];
+          shooterDot = bestOpenDot;
+          this.ball.x = shooterDot.x;
+          this.ball.y = shooterDot.y;
+          this.calloutText = '👀 READ & REACT PAS!';
+          this.calloutSide = plan.offenseSide;
+        }
+      }
+    }
+
+    // === LIVE RELEASE-TIME SHOT ZONE, DEFENDER CONTEST & OUTCOME ===
+    const finalDef = nearestDef(shooterDot);
+    plan.defenderSlot = finalDef.defSlot;
+    const defender = plan.defenseOrder[plan.defenderSlot] ?? plan.defenseOrder[0];
+
+    const prevZone = plan.shotZone;
+    const outside3 = isOutsideThreePointArc(shooterDot, plan.offenseSide);
+    const distRim = Math.hypot(shooterDot.x - hoop.x, shooterDot.y - hoop.y);
+    let resolvedZone: ShotZone;
+    if (outside3) {
+      const inCorner = plan.offenseSide === 'home' ? shooterDot.x >= 80 : shooterDot.x <= 14;
+      resolvedZone = inCorner ? 'corner3' : 'top3';
+    } else if (prevZone === 'post' && distRim <= 13.5) {
+      resolvedZone = 'post';
+    } else if (distRim <= 8.8) {
+      resolvedZone = 'rim';
+    } else if (distRim <= 13.5) {
+      resolvedZone = 'floater';
+    } else {
+      resolvedZone = 'mid';
+    }
+    plan.shotZone = resolvedZone;
+
+    const isThree = resolvedZone === 'corner3' || resolvedZone === 'top3';
+    let contestMod = 0;
+    if (finalDef.dist >= 6.2 && !plan.isDoubleTeamed) {
+      plan.shotQuality = 'open';
+      contestMod = 0.048;
+    } else if (finalDef.dist <= 3.7 || plan.isDoubleTeamed) {
+      plan.shotQuality = 'heavy';
+      contestMod = -0.062;
+    } else {
+      plan.shotQuality = 'contested';
+      contestMod = 0;
+    }
+
+    const sBox = this.boxMap.get(shooter.id)!;
+    const dBox = this.boxMap.get(defender.id)!;
+    const sComp = getEffectiveComposites(shooter, sBox.energy, sBox.pf, this.quarter, sBox.mildKnock, plan.isClutch);
+    const dComp = getEffectiveComposites(defender, dBox.energy, dBox.pf, this.quarter, dBox.mildKnock, plan.isClutch);
+    const defComps = plan.defenseOrder.map((p) => {
+      const b = this.boxMap.get(p.id)!;
+      return getEffectiveComposites(p, b.energy, b.pf, this.quarter, b.mildKnock, plan.isClutch);
+    });
+    const teamInteriorDef = Math.max(...defComps.map((c) => c.interiorDef));
+
+    let baseMake: number;
+    if (resolvedZone === 'rim') baseMake = 0.62 + (sComp.rimFinish - teamInteriorDef) * 0.24;
+    else if (resolvedZone === 'floater') baseMake = 0.46 + (sComp.floater - teamInteriorDef) * 0.22;
+    else if (resolvedZone === 'mid') baseMake = 0.44 + (sComp.midRange - dComp.perimeterDef) * 0.22;
+    else if (resolvedZone === 'post') baseMake = 0.50 + (sComp.post - dComp.interiorDef) * 0.24;
+    else if (resolvedZone === 'corner3') baseMake = 0.37 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+    else baseMake = 0.34 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+
+    const readReactBonus = plan.isReadReact ? 0.03 : 0;
+    const makeProb = clamp(baseMake + plan.baseTacticalMod + contestMod + readReactBonus, 0.14, 0.84);
+    const foulProb = clamp(
+      (isThree ? 0.025 : 0.195) +
+        (sComp.foulDraw - 0.68) * 0.12 +
+        (plan.defense === 'press' ? 0.075 : 0) +
+        (finalDef.dist < 4.0 ? 0.02 : -0.04),
+      0.015,
+      0.34,
+    );
+    // Block requires defender to actually be close enough (< 6.4ft) to contest!
+    const blockProb =
+      finalDef.dist > 6.4
+        ? 0
+        : isThree
+          ? 0.008
+          : clamp(0.055 + (teamInteriorDef - 0.65) * 0.13 + (plan.defense === 'drop' ? 0.04 : 0), 0.02, 0.2);
+
+    plan.isBlock = false;
+    plan.isAndOne = false;
+    plan.points = 0;
+    plan.ftResults = [];
+
+    if (this.rng.chance(foulProb)) {
+      if (this.rng.chance(makeProb * 0.34)) {
+        plan.outcome = 'make';
+        plan.isAndOne = true;
+        plan.points = isThree ? 3 : 2;
+        plan.ftResults = [this.rng.chance(shooter.freeThrow / 100)];
+      } else {
+        plan.outcome = 'foul_ft';
+        const count = isThree ? 3 : 2;
+        for (let f = 0; f < count; f++) plan.ftResults.push(this.rng.chance(shooter.freeThrow / 100));
+      }
+    } else if (this.rng.chance(blockProb)) {
+      plan.outcome = 'miss';
+      plan.isBlock = true;
+    } else if (this.rng.chance(makeProb)) {
+      plan.outcome = 'make';
+      plan.points = isThree ? 3 : 2;
+    } else {
+      plan.outcome = 'miss';
+    }
+
+    // Lock rebounder right at release using live dot positions so the crashing rebounder matches the box score!
+    const lastFtMissed = plan.ftResults.length > 0 && !plan.ftResults[plan.ftResults.length - 1];
+    if (plan.outcome === 'miss' || lastFtMissed) {
+      const rebDots = plan.offRebound ? offDots : defDots;
+      if (rebDots.length > 0) {
+        const weights = rebDots.map((d) => {
+          const p = this.playerMap.get(d.playerId);
+          const distToHoop = Math.hypot(d.x - hoop.x, d.y - hoop.y);
+          const rebSkill = p ? p.stats.rebounding : 55;
+          return Math.pow(rebSkill, 1.5) / Math.pow(4 + distToHoop, 2.0);
+        });
+        plan.rebounderId = this.rng.weightedPick(rebDots, weights).playerId;
+      }
+    }
+  }
+
   private startNextVisiblePossession(): void {
     let skipped = 0;
     while (this.status === 'live') {
       const plan = this.buildNextPossessionPlan();
-      const isCustom = plan.play === 'custom';
-      const isClutch = this.quarter >= 4 && this.clockSec <= 180 && Math.abs(this.homeScore - this.awayScore) <= 8;
+      const isManualCustom = Boolean(plan.playLabel.startsWith('📐'));
+      const scoreDiff = Math.abs(this.homeScore - this.awayScore);
+      const isClutch = this.quarter >= 4 && this.clockSec <= 240 && scoreDiff <= 8;
+      const isKeyHighlight =
+        isManualCustom ||
+        isClutch ||
+        this.nextStartTrigger === 'off_rebound' ||
+        Math.abs(this.momentum) >= 48 ||
+        plan.isAndOne ||
+        plan.isBlock ||
+        plan.isSteal ||
+        plan.isIntentionalFoul ||
+        plan.isFoulUpThree ||
+        (this.boxMap.get(plan.offenseOrder[plan.shooterSlot]?.id ?? '')?.hotCold === 'hot');
 
       const shouldShow =
         this.broadcastMode === 'full' ||
-        isCustom ||
+        isManualCustom ||
         isClutch ||
         this.nextStartTrigger === 'off_rebound' ||
-        (this.broadcastMode === 'extended' && skipped >= 1) ||
-        (this.broadcastMode === 'key' && skipped >= 3);
+        (this.broadcastMode === 'extended' && (isKeyHighlight || skipped >= 1)) ||
+        (this.broadcastMode === 'key' && (isKeyHighlight || skipped >= 5));
 
       if (shouldShow) {
         this.currentPlan = plan;
@@ -1468,7 +1708,6 @@ export class CoachMatchEngine {
         // Hand ball cleanly to the TRUE carrier (NO teleporting across the court!)
         let initialHolderId: string;
         if (this.nextStartTrigger === 'baseline_inbound') {
-          // Inbounder (big man, slot 4) starts on the defensive baseline holding the ball!
           const inbounder = plan.offenseOrder[4] ?? plan.offenseOrder[0];
           const basePos = getLandmark('inboundBase', plan.offenseSide);
           const inbDot = this.dots.find((d) => d.playerId === inbounder.id);
@@ -1553,20 +1792,42 @@ export class CoachMatchEngine {
       : baseFastChance;
     const wantsFastBreak = !customPlay && this.rng.chance(fastChance);
 
-    if (!customPlay && !wantsFastBreak && BUILTIN_CUSTOM_PLAYS.length > 0 && this.rng.chance(0.75)) {
+    // Step 1: Pick desired shooter FIRST with realistic NBA usage curve + coaching options + hot hand!
+    const shooterWeights = offComps.map((c, i) => {
+      let w = Math.pow(Math.max(0.08, c.usageWeight), 0.56);
+      const p = offenseOrder[i];
+      const b = this.boxMap.get(p.id)!;
+      if (b.hotCold === 'hot') w *= 1.32;
+      if (b.hotCold === 'cold') w *= 0.85;
+      if (isUserOff) {
+        if (p.id === this.userTactics.primaryOptionId) {
+          w *= this.userTactics.offenseSystem === 'iso_star' ? 2.15 : 1.55;
+          if (this.activeTalkBonus === 'feed_star' && this.talkBonusPossessions > 0) w *= 1.35;
+        } else if (p.id === this.userTactics.secondaryOptionId) {
+          w *= 1.28;
+        }
+      }
+      if (isUserDef && p.id === this.userTactics.doubleTeamTargetId) w *= 0.48;
+      return w;
+    });
+    const desiredShooterSlot = offenseOrder.indexOf(this.rng.weightedPick(offenseOrder, shooterWeights));
+
+    // Step 2: Select built-in play weighted strongly toward desiredShooterSlot so 1st/2nd options ACTUALLY get the ball!
+    if (!customPlay && !wantsFastBreak && BUILTIN_CUSTOM_PLAYS.length > 0 && this.rng.chance(0.72)) {
       const prevId = this.lastBuiltinIdBySide[offSide];
       const candidates = BUILTIN_CUSTOM_PLAYS.filter((p) => p.id !== prevId);
       const weights = candidates.map((p) => {
         let w = 1.0;
-        if (p.counters?.includes(defense)) w *= 2.6;
-        if (isClutch && p.category === 'ATO & Son Top') w *= 2.2;
+        if (p.shooterSlot === desiredShooterSlot) w *= 5.2;
+        if (p.counters?.includes(defense)) w *= 2.2;
+        if (isClutch && p.category === 'ATO & Son Top') w *= 2.0;
         if (isUserOff) {
           const sys = this.userTactics.offenseSystem;
-          if (sys === 'pnr_heavy' && p.category === 'PnR & Ball-Screen') w *= 2.8;
-          else if (sys === 'motion' && p.category === 'Şutör & Hareketli') w *= 2.8;
-          else if (sys === 'five_out' && (p.category === 'Şutör & Hareketli' || p.id.includes('five-out') || p.id.includes('spread'))) w *= 2.5;
-          else if (sys === 'post_up' && (p.category === 'Alan Kırıcı & Sistem' || p.id.includes('post'))) w *= 2.5;
-          else if (sys === 'iso_star' && (p.category === 'ATO & Son Top' || p.id.includes('iso'))) w *= 2.6;
+          if (sys === 'pnr_heavy' && p.category === 'PnR & Ball-Screen') w *= 2.6;
+          else if (sys === 'motion' && p.category === 'Şutör & Hareketli') w *= 2.6;
+          else if (sys === 'five_out' && (p.category === 'Şutör & Hareketli' || p.id.includes('five-out') || p.id.includes('spread'))) w *= 2.4;
+          else if (sys === 'post_up' && (p.category === 'Alan Kırıcı & Sistem' || p.id.includes('post'))) w *= 2.4;
+          else if (sys === 'iso_star' && (p.category === 'ATO & Son Top' || p.id.includes('iso'))) w *= 2.5;
         }
         return w;
       });
@@ -1574,36 +1835,21 @@ export class CoachMatchEngine {
       this.lastBuiltinIdBySide[offSide] = customPlay.id;
     }
 
-    let shooterSlot: number;
-    if (customPlay) {
-      shooterSlot = clamp(customPlay.shooterSlot, 0, offenseOrder.length - 1);
-    } else {
-      const weights = offComps.map((c, i) => {
-        let w = c.usageWeight;
-        const p = offenseOrder[i];
-        const b = this.boxMap.get(p.id)!;
-        if (b.hotCold === 'hot') w *= 1.35;
-        if (isUserOff) {
-          if (p.id === this.userTactics.primaryOptionId) {
-            w *= this.userTactics.offenseSystem === 'iso_star' ? 2.8 : 1.95;
-            if (this.activeTalkBonus === 'feed_star' && this.talkBonusPossessions > 0) w *= 1.4;
-          } else if (p.id === this.userTactics.secondaryOptionId) {
-            w *= 1.45;
-          }
-        }
-        if (isUserDef && p.id === this.userTactics.doubleTeamTargetId) w *= 0.45;
-        return w;
-      });
-      shooterSlot = offenseOrder.indexOf(this.rng.weightedPick(offenseOrder, weights));
-    }
+    const shooterSlot = customPlay
+      ? clamp(customPlay.shooterSlot, 0, offenseOrder.length - 1)
+      : desiredShooterSlot;
 
     const shooter = offenseOrder[shooterSlot];
     const isDoubleTeamed = isUserDef && shooter.id === this.userTactics.doubleTeamTargetId;
 
     let defenderSlot = shooterSlot;
+    let isStopperMatchup = false;
     if (isUserDef && this.userTactics.stopperDefenderId && shooter.id === this.userTactics.stopperTargetId) {
       const stopIdx = defenseOrder.findIndex((p) => p.id === this.userTactics.stopperDefenderId);
-      if (stopIdx >= 0) defenderSlot = stopIdx;
+      if (stopIdx >= 0) {
+        defenderSlot = stopIdx;
+        isStopperMatchup = true;
+      }
     }
 
     const sComp = offComps[shooterSlot];
@@ -1824,60 +2070,125 @@ export class CoachMatchEngine {
       steps.push(...coreSteps);
     }
 
-    // Assister
+    // Assister — credit the ACTUAL last passer in the play choreography (never a random teammate!)
     let assisterSlot: number | null = null;
-    const assistCandidates = offenseOrder
-      .map((_p, idx) => ({ idx, w: offComps[idx].playmaking }))
-      .filter((x) => x.idx !== shooterSlot);
-    const assistProb =
-      customPlay ? 0.85 : shotZone === 'corner3' ? 0.84 : isUserOff && this.userTactics.offenseSystem === 'motion' ? 0.78 : 0.58;
-    if (assistCandidates.length > 0 && this.rng.chance(assistProb)) {
-      assisterSlot = this.rng.weightedPick(
-        assistCandidates.map((x) => x.idx),
-        assistCandidates.map((x) => x.w),
-      );
-    }
-
-    // Rock-Paper-Scissors Coaching Modifiers
-    const isThree = shotZone === 'corner3' || shotZone === 'top3';
-    const isInside = shotZone === 'rim' || shotZone === 'floater' || shotZone === 'post';
-
-    let tacticalMod = 0;
-    if (customPlay) {
-      if (isManualCustom) tacticalMod += 0.05;
-      if (customPlay.counters?.includes(defense)) {
-        tacticalMod += isManualCustom ? 0.075 : 0.04;
+    let actualPasserSlot: number | null = null;
+    for (let sIdx = steps.length - 1; sIdx >= 0; sIdx--) {
+      if (steps[sIdx].ballSlot !== shooterSlot && !steps[sIdx].isTransition) {
+        actualPasserSlot = steps[sIdx].ballSlot;
+        break;
       }
     }
-    if (defense === 'zone_23') tacticalMod += isInside ? -0.095 : isThree ? 0.065 : 0;
-    else if (defense === 'drop') tacticalMod += shotZone === 'rim' ? -0.08 : shotZone === 'mid' ? 0.06 : 0;
-    else if (defense === 'switch') tacticalMod += play === 'pnr' || play === 'side_pnr' ? -0.06 : 0;
-    else if (defense === 'press') tacticalMod += 0.04;
+    const assistProb =
+      actualPasserSlot !== null
+        ? 0.78
+        : shotZone === 'corner3'
+          ? 0.72
+          : isUserOff && this.userTactics.offenseSystem === 'motion'
+            ? 0.68
+            : 0.42;
+    if (this.rng.chance(assistProb)) {
+      if (actualPasserSlot !== null && actualPasserSlot >= 0 && actualPasserSlot < offenseOrder.length) {
+        assisterSlot = actualPasserSlot;
+      } else {
+        const assistCandidates = offenseOrder
+          .map((_p, idx) => ({ idx, w: Math.pow(Math.max(0.2, offComps[idx].playmaking), 3.0) }))
+          .filter((x) => x.idx !== shooterSlot);
+        if (assistCandidates.length > 0) {
+          assisterSlot = this.rng.weightedPick(
+            assistCandidates.map((x) => x.idx),
+            assistCandidates.map((x) => x.w),
+          );
+        }
+      }
+    }
+
+    // === ROCK-PAPER-SCISSORS COACHING MODIFIERS (ZERO FAKE DEPTH!) ===
+    const isThree = shotZone === 'corner3' || shotZone === 'top3';
+    const isInside = shotZone === 'rim' || shotZone === 'floater' || shotZone === 'post';
+    const isPnRAction =
+      play === 'pnr' ||
+      play === 'side_pnr' ||
+      play === 'spain_pnr' ||
+      play === 'dho_weave' ||
+      customPlay?.category === 'PnR & Ball-Screen';
+
+    let tacticalMod = 0;
+    let manualPlayOverused = false;
+    if (customPlay) {
+      if (isManualCustom) {
+        const prevCalls = this.manualPlayCalls.get(customPlay.id) ?? 0;
+        const callNum = prevCalls + 1;
+        this.manualPlayCalls.set(customPlay.id, callNum);
+        if (callNum <= 2) {
+          tacticalMod += 0.045;
+          if (customPlay.counters?.includes(defense)) tacticalMod += 0.055;
+        } else if (callNum === 3) {
+          tacticalMod += 0.015;
+          if (customPlay.counters?.includes(defense)) tacticalMod += 0.02;
+        } else {
+          // Defense has scouted & memorized the repeated set!
+          tacticalMod -= 0.045;
+          manualPlayOverused = true;
+        }
+      } else if (customPlay.counters?.includes(defense)) {
+        tacticalMod += 0.038;
+      }
+    }
+
+    if (defense === 'zone_23') {
+      tacticalMod += isInside ? -0.095 : isThree ? 0.065 : 0;
+    } else if (defense === 'drop') {
+      tacticalMod += shotZone === 'rim' ? -0.08 : shotZone === 'mid' ? 0.06 : 0;
+    } else if (defense === 'switch') {
+      // Switch genuinely shuts down ALL PnR & Ball-Screen plays (including custom/32-playbook PnRs!)
+      // Trade-off: Bigs / ISO stars punish mismatches inside!
+      if (isPnRAction) tacticalMod -= 0.058;
+      else if (shotZone === 'post' || (isUserOff && this.userTactics.offenseSystem === 'iso_star')) tacticalMod += 0.045;
+    } else if (defense === 'press') {
+      // Press trade-off: when offense breaks the press, they get high-percentage open looks!
+      tacticalMod += 0.068;
+    }
 
     if (isUserDef && this.userTactics.doubleTeamTargetId) {
-      if (isDoubleTeamed) tacticalMod -= 0.14;
-      else if (isThree) tacticalMod += 0.075;
+      if (isDoubleTeamed) tacticalMod -= 0.135;
+      else if (isThree) tacticalMod += 0.07;
     }
+
+    // Stopper defender lockdown impact!
+    if (isStopperMatchup) {
+      tacticalMod -= 0.055;
+    }
+
+    // REAL Momentum impact (±3.6% shooting swing — calling a Timeout to break a run genuinely matters!)
+    const momForOff = offSide === 'home' ? this.momentum : -this.momentum;
+    const momNorm = clamp(momForOff / 100, -1, 1);
+    tacticalMod += momNorm * 0.036;
 
     const sBox = this.boxMap.get(shooter.id)!;
-    if (sBox.hotCold === 'hot') tacticalMod += 0.055;
-    if (sBox.hotCold === 'cold') tacticalMod -= 0.045;
+    if (sBox.hotCold === 'hot') tacticalMod += 0.05;
+    if (sBox.hotCold === 'cold') tacticalMod -= 0.042;
     if (this.talkBonusPossessions > 0) {
-      if (isUserOff && (this.activeTalkBonus === 'calm' || this.activeTalkBonus === 'feed_star')) tacticalMod += 0.05;
-      if (isUserDef && this.activeTalkBonus === 'defense_intensity') tacticalMod -= 0.06;
+      if (isUserOff && (this.activeTalkBonus === 'calm' || this.activeTalkBonus === 'feed_star')) tacticalMod += 0.045;
+      if (isUserDef && this.activeTalkBonus === 'defense_intensity') tacticalMod -= 0.055;
     }
 
+    const transitionPenalty = isUserDef && play === 'fast_break' && this.userTactics.reboundFocus === 'crash_glass' ? 0.055 : 0;
+    const baseTacticalMod = tacticalMod + transitionPenalty;
+
     const shotQuality: 'open' | 'contested' | 'heavy' =
-      isDoubleTeamed || tacticalMod <= -0.06 ? 'heavy' : tacticalMod >= 0.04 ? 'open' : 'contested';
+      isDoubleTeamed || baseTacticalMod <= -0.06 ? 'heavy' : baseTacticalMod >= 0.04 ? 'open' : 'contested';
 
     const tovProb = clamp(
-      0.125 +
+      0.122 +
         (teamSteal - sComp.ballSecurity) * 0.14 +
-        (defense === 'press' ? 0.065 : 0) +
-        (isDoubleTeamed ? 0.07 : 0) +
-        (isUserOff && this.userTactics.pace === 'fast' ? 0.02 : 0),
+        (defense === 'press' ? 0.042 : 0) +
+        (isDoubleTeamed ? 0.065 : 0) +
+        (isStopperMatchup ? 0.025 : 0) -
+        momNorm * 0.015 +
+        (isUserOff && this.userTactics.pace === 'fast' ? 0.022 : 0),
       0.06,
-      0.32,
+      0.30,
     );
 
     let outcome: PlannedCoachPossession['outcome'] = 'miss';
@@ -1886,43 +2197,74 @@ export class CoachMatchEngine {
     let isAndOne = false;
     let isIntentionalFoul = false;
     let isFoulUpThree = false;
+    let isShotClockViolation = false;
     let points = 0;
     let ftResults: boolean[] = [];
+
+    const defQuarterFouls = defSide === 'home' ? this.homeQuarterFouls : this.awayQuarterFouls;
+    const bonusThreshold = this.quarter > 4 ? 3 : 4; // 5th foul in regulation (4th in OT) triggers Bonus!
+    const inBonusAfterThisFoul = defQuarterFouls >= bonusThreshold || (this.clockSec <= 120 && defQuarterFouls >= 1);
 
     const userLead = this.config.userSide === 'home' ? this.homeScore - this.awayScore : this.awayScore - this.homeScore;
     const triggerFoulUpThree =
       isUserDef && this.userTactics.foulUpThree && this.quarter >= 4 && this.clockSec <= 35 && userLead === 3;
     const triggerIntentionalFoul = isUserDef && this.userTactics.intentionalFoul;
 
+    // Non-shooting floor foul (realistic NBA reach-in / off-ball fouls -> drives authentic ~19 PF/team & Bonus!)
+    const floorFoulProb = clamp(0.055 + (defense === 'press' ? 0.055 : 0) + (isStopperMatchup ? 0.02 : 0), 0.03, 0.14);
+
     if (triggerFoulUpThree || triggerIntentionalFoul) {
-      outcome = 'foul_ft';
       isFoulUpThree = triggerFoulUpThree;
       isIntentionalFoul = !triggerFoulUpThree;
-      // Intentional / Up-3 floor foul sends opponent to line for 2 FTs quickly!
-      ftResults = [this.rng.chance(shooter.freeThrow / 100), this.rng.chance(shooter.freeThrow / 100)];
+      if (inBonusAfterThisFoul) {
+        outcome = 'foul_ft';
+        ftResults = [this.rng.chance(shooter.freeThrow / 100), this.rng.chance(shooter.freeThrow / 100)];
+      } else {
+        // Real NBA "Foul to Give" — team isn't in Bonus yet, stops clock & forces side inbound!
+        outcome = 'foul_floor';
+      }
       if (steps.length > 2) {
         steps.splice(2);
       }
+    } else if (this.rng.chance(floorFoulProb)) {
+      if (inBonusAfterThisFoul) {
+        outcome = 'foul_ft';
+        ftResults = [this.rng.chance(shooter.freeThrow / 100), this.rng.chance(shooter.freeThrow / 100)];
+      } else {
+        outcome = 'foul_floor';
+      }
+      if (steps.length > 3) {
+        steps.splice(3);
+      }
     } else if (this.rng.chance(tovProb)) {
       outcome = 'turnover';
-      isSteal = this.rng.chance(defense === 'press' ? 0.72 : 0.58);
+      const stalledDefense = !wantsFastBreak && (defense === 'switch' || defense === 'zone_23' || isStopperMatchup || isDoubleTeamed);
+      if (stalledDefense && this.rng.chance(0.14)) {
+        isShotClockViolation = true;
+        isSteal = false;
+      } else {
+        isSteal = this.rng.chance(defense === 'press' ? 0.68 : 0.56);
+      }
     } else {
-      const foulProb = clamp((isThree ? 0.025 : 0.17) + (sComp.foulDraw - 0.68) * 0.12 + (defense === 'press' ? 0.04 : 0), 0.015, 0.3);
+      const foulProb = clamp(
+        (isThree ? 0.025 : 0.195) + (sComp.foulDraw - 0.68) * 0.12 + (defense === 'press' ? 0.065 : 0),
+        0.015,
+        0.34,
+      );
 
       let baseMake: number;
-      if (shotZone === 'rim') baseMake = 0.60 + (sComp.rimFinish - teamInteriorDef) * 0.24;
-      else if (shotZone === 'floater') baseMake = 0.44 + (sComp.floater - teamInteriorDef) * 0.22;
-      else if (shotZone === 'mid') baseMake = 0.42 + (sComp.midRange - dComp.perimeterDef) * 0.22;
-      else if (shotZone === 'post') baseMake = 0.48 + (sComp.post - dComp.interiorDef) * 0.24;
-      else if (shotZone === 'corner3') baseMake = 0.35 + (sComp.threePt - dComp.perimeterDef) * 0.2;
-      else baseMake = 0.32 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+      if (shotZone === 'rim') baseMake = 0.62 + (sComp.rimFinish - teamInteriorDef) * 0.24;
+      else if (shotZone === 'floater') baseMake = 0.46 + (sComp.floater - teamInteriorDef) * 0.22;
+      else if (shotZone === 'mid') baseMake = 0.44 + (sComp.midRange - dComp.perimeterDef) * 0.22;
+      else if (shotZone === 'post') baseMake = 0.50 + (sComp.post - dComp.interiorDef) * 0.24;
+      else if (shotZone === 'corner3') baseMake = 0.37 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+      else baseMake = 0.34 + (sComp.threePt - dComp.perimeterDef) * 0.2;
 
-      const transitionPenalty = isUserDef && play === 'fast_break' && this.userTactics.reboundFocus === 'crash_glass' ? 0.045 : 0;
-      const makeProb = clamp(baseMake + tacticalMod + transitionPenalty, 0.14, 0.84);
-      const blockProb = isThree ? 0.01 : clamp(0.05 + (teamInteriorDef - 0.65) * 0.12 + (defense === 'drop' ? 0.04 : 0), 0.02, 0.2);
+      const makeProb = clamp(baseMake + baseTacticalMod, 0.14, 0.84);
+      const blockProb = isThree ? 0.008 : clamp(0.055 + (teamInteriorDef - 0.65) * 0.13 + (defense === 'drop' ? 0.04 : 0), 0.02, 0.2);
 
       if (this.rng.chance(foulProb)) {
-        if (this.rng.chance(makeProb * 0.36)) {
+        if (this.rng.chance(makeProb * 0.34)) {
           outcome = 'make';
           isAndOne = true;
           points = isThree ? 3 : 2;
@@ -1948,26 +2290,30 @@ export class CoachMatchEngine {
     let offRebound = false;
     let rebounderId = defenseOrder[4]?.id ?? defenseOrder[0].id;
     if (needsReb) {
-      let oRebRate = defense === 'zone_23' ? 0.29 : 0.23;
+      let oRebRate = defense === 'zone_23' ? 0.28 : 0.22;
       if (isUserOff) {
-        if (this.userTactics.reboundFocus === 'crash_glass') oRebRate += 0.11;
-        else if (this.userTactics.reboundFocus === 'protect_transition') oRebRate -= 0.09;
+        if (this.userTactics.reboundFocus === 'crash_glass') oRebRate += 0.085;
+        else if (this.userTactics.reboundFocus === 'protect_transition') oRebRate -= 0.08;
       }
-      offRebound = this.rng.chance(clamp(oRebRate, 0.08, 0.45));
+      offRebound = this.rng.chance(clamp(oRebRate, 0.08, 0.40));
       const rebPool = offRebound ? offenseOrder : defenseOrder;
       const rebComps = offRebound ? offComps : defComps;
       rebounderId = this.rng.weightedPick(rebPool, rebComps.map((c) => Math.pow(c.rebounding, 2.2))).id;
     }
 
-    const paceDelta = isUserOff ? (this.userTactics.pace === 'fast' ? -3 : this.userTactics.pace === 'slow' ? 4 : 0) : 0;
+    const paceDelta = isUserOff ? (this.userTactics.pace === 'fast' ? -2.5 : this.userTactics.pace === 'slow' ? 3.5 : 0) : 0;
     const rawClock =
-      isIntentionalFoul || isFoulUpThree
-        ? this.rng.int(2, 3)
-        : this.nextStartTrigger === 'off_rebound'
-          ? this.rng.int(6, 11)
-          : play === 'fast_break'
-            ? this.rng.int(7, 10)
-            : clamp(this.rng.int(13, 18) + paceDelta, 9, 22);
+      isShotClockViolation
+        ? Math.min(24, this.nextStartTrigger === 'off_rebound' ? 14 : 24)
+        : isIntentionalFoul || isFoulUpThree
+          ? this.rng.int(2, 3)
+          : outcome === 'foul_floor'
+            ? this.rng.int(3, 6)
+            : this.nextStartTrigger === 'off_rebound'
+              ? this.rng.int(6, 10)
+              : play === 'fast_break'
+                ? this.rng.int(6, 9)
+                : clamp(this.rng.int(12, 17) + paceDelta, 9, 22);
 
     return {
       offenseSide: offSide,
@@ -1988,6 +2334,10 @@ export class CoachMatchEngine {
       isAndOne,
       isIntentionalFoul,
       isFoulUpThree,
+      isShotClockViolation,
+      manualPlayOverused,
+      baseTacticalMod,
+      isClutch,
       points,
       ftResults,
       offRebound,
@@ -2003,10 +2353,28 @@ export class CoachMatchEngine {
    */
   private commitPossessionOutcome(plan: PlannedCoachPossession, shotOrigin: Vec2, isLiveView: boolean): boolean {
     this.possessionCount++;
-    if (this.talkBonusPossessions > 0) this.talkBonusPossessions--;
 
     const offSide = plan.offenseSide;
     const defSide: TeamSide = offSide === 'home' ? 'away' : 'home';
+    const isUserOff = offSide === this.config.userSide;
+    const isUserDef = !isUserOff;
+
+    // Talk bonus only decrements on the side it actually applies to (real 6 offensive / 6 defensive possessions!)
+    if (this.talkBonusPossessions > 0 && this.activeTalkBonus) {
+      const isDefTalk = this.activeTalkBonus === 'defense_intensity';
+      if ((isDefTalk && isUserDef) || (!isDefTalk && isUserOff)) {
+        this.talkBonusPossessions--;
+      }
+    }
+
+    // Cool down manual play overuse memory gradually every 8 possessions
+    if (this.possessionCount % 8 === 0 && this.manualPlayCalls.size > 0) {
+      for (const [k, v] of this.manualPlayCalls.entries()) {
+        if (v <= 1) this.manualPlayCalls.delete(k);
+        else this.manualPlayCalls.set(k, v - 1);
+      }
+    }
+
     const offTeamStats = offSide === 'home' ? this.homeStats : this.awayStats;
     const defTeamStats = defSide === 'home' ? this.homeStats : this.awayStats;
 
@@ -2020,6 +2388,28 @@ export class CoachMatchEngine {
     const isPaint = plan.shotZone === 'rim' || plan.shotZone === 'floater' || plan.shotZone === 'post';
 
     this.updateMinutesAndEnergy(plan.gameClockCost);
+
+    const addDefensiveFoul = () => {
+      dBox.pf += 1;
+      defTeamStats.pf += 1;
+      if (defSide === 'home') this.homeQuarterFouls += 1;
+      else this.awayQuarterFouls += 1;
+
+      // Small authentic chance of a mild knock on hard contact (unless ironMan!)
+      if (!sBox.mildKnock && !hasBadge(shooter, 'ironMan') && this.rng.chance(0.018)) {
+        sBox.mildKnock = true;
+        this.pushFeed('info', `🤕 ${shooter.shortName} sert temasta hafif darbe aldı (devre arasına kadar etki edebilir).`, offSide, isUserOff);
+      }
+
+      // Immediate 6-foul Foul-Out (even when autoSubs is off!)
+      if (dBox.pf >= 6) {
+        this.enforceFoulOut(defSide, defender.id);
+      }
+    };
+
+    if (plan.manualPlayOverused && isUserOff) {
+      this.pushFeed('coach', `⚠️ Rakip savunma "${plan.playLabel}" setini ezberledi! Farklı bir sete geç.`, offSide, true);
+    }
 
     const recordShot = (made: boolean) => {
       this.shotSeq++;
@@ -2098,7 +2488,7 @@ export class CoachMatchEngine {
         : plan.isFoulUpThree
           ? '🧠 3 ÖNDEYKEN TAKTİK FAUL'
           : plan.isIntentionalFoul
-            ? '⏱️ KASITLI FAUL (SAAT DURDU)'
+            ? '⏱️ KASITLI FAUL (BONUS)'
             : `FAUL • ${plan.ftResults.length} SERBEST ATIŞ`;
       this.calloutSide = offSide;
       this.ball.inFlight = false;
@@ -2110,7 +2500,14 @@ export class CoachMatchEngine {
       this.recordPlayStat(offSide, plan.playLabel, { possessions: 1, turnovers: 1 });
       sBox.tov += 1;
       offTeamStats.tov += 1;
-      if (plan.isSteal) {
+      if (plan.isShotClockViolation) {
+        shiftMomentum(defSide, 11);
+        this.calloutText = '⏱️ 24 SN İHLALİ!';
+        this.calloutSide = defSide;
+        this.nextStartTrigger = 'baseline_inbound';
+        this.nextStartCarrierId = null;
+        this.pushFeed('turnover', `⏱️ 24 SANİYE İHLALİ! Savunma hücumu tamamen kilitledi, top ${this.getTeam(defSide).abbrev}’ye geçti.`, defSide, true);
+      } else if (plan.isSteal) {
         dBox.stl += 1;
         defTeamStats.stl += 1;
         shiftMomentum(defSide, 12);
@@ -2128,14 +2525,32 @@ export class CoachMatchEngine {
         this.pushFeed('turnover', `${shooter.shortName} baskı altında topu kaybetti.`, offSide, false);
       }
       this.offenseSide = defSide;
+    } else if (plan.outcome === 'foul_floor') {
+      // Non-shooting floor foul BEFORE Bonus -> clock stops, offense retains ball (Foul to Give!)
+      addDefensiveFoul();
+      const qFouls = defSide === 'home' ? this.homeQuarterFouls : this.awayQuarterFouls;
+      const bonusLeft = Math.max(0, (this.quarter > 4 ? 4 : 5) - qFouls);
+      this.calloutText = plan.isFoulUpThree || plan.isIntentionalFoul ? 'FAUL HAKKI (KENARDAN)' : `YER FAULÜ (${qFouls}. Takım Faulü)`;
+      this.calloutSide = offSide;
+      this.pushFeed(
+        'foul',
+        `Düdük! ${defender.shortName} yer faulü yaptı (${dBox.pf}. faul • Bonus’a ${bonusLeft} faul kaldı) — ${this.getTeam(offSide).abbrev} hücumu yeniliyor.`,
+        offSide,
+        Boolean(plan.isIntentionalFoul || plan.isFoulUpThree),
+      );
+      this.flushPendingSubs();
+      this.offenseSide = offSide;
+      this.nextStartTrigger = 'off_rebound'; // Keeps ball in frontcourt with 14s reset!
+      this.nextStartCarrierId = shooter.id;
     } else if (plan.outcome === 'foul_ft') {
-      dBox.pf += 1;
-      defTeamStats.pf += 1;
+      addDefensiveFoul();
+      const qFouls = defSide === 'home' ? this.homeQuarterFouls : this.awayQuarterFouls;
+      const bonusTag = qFouls >= (this.quarter > 4 ? 4 : 5) ? ' [BONUS]' : '';
       const foulMsg = plan.isFoulUpThree
-        ? `🧠 3 ÖNDEYKEN FAUL! ${defender.shortName} üçlük şansı vermeden taktik faul yaptı — ${shooter.shortName} ${plan.ftResults.length} serbest atış atacak.`
+        ? `🧠 3 ÖNDEYKEN FAUL${bonusTag}! ${defender.shortName} üçlük şansı vermeden faul yaptı — ${shooter.shortName} ${plan.ftResults.length} serbest atış atacak.`
         : plan.isIntentionalFoul
-          ? `⏱️ KASITLI FAUL! ${defender.shortName} saati durdurmak için faul yaptı — ${shooter.shortName} ${plan.ftResults.length} serbest atış.`
-          : `Faul düdüğü (${defender.shortName}, ${dBox.pf}. faul)! ${shooter.shortName} ${plan.ftResults.length} serbest atış için çizgiye geliyor.`;
+          ? `⏱️ KASITLI FAUL${bonusTag}! ${defender.shortName} saati durdurmak için faul yaptı — ${shooter.shortName} ${plan.ftResults.length} serbest atış.`
+          : `Faul düdüğü (${defender.shortName}, ${dBox.pf}. faul${bonusTag})! ${shooter.shortName} ${plan.ftResults.length} serbest atış için çizgiye geliyor.`;
       this.pushFeed('foul', foulMsg, offSide, offSide === this.config.userSide || Boolean(plan.isIntentionalFoul || plan.isFoulUpThree));
 
       if (isLiveView && plan.ftResults.length > 0) {
@@ -2196,14 +2611,14 @@ export class CoachMatchEngine {
       }
 
       const customTag = plan.play === 'custom' ? `[${plan.playLabel}] ` : '';
+      const rrTag = plan.isReadReact ? '👀 [Read&React] ' : '';
       const astStr = assister ? ` • Ast: ${assister.shortName}` : '';
 
       if (plan.isAndOne) {
-        dBox.pf += 1;
-        defTeamStats.pf += 1;
+        addDefensiveFoul();
         this.pushFeed(
           'score',
-          `${customTag}💥 FAUL VE SAYI! ${shooter.shortName} temasa rağmen bitirdi (${qualLabel}${astStr}) — 1 ek serbest atış!`,
+          `${rrTag}${customTag}💥 FAUL VE SAYI! ${shooter.shortName} temasa rağmen bitirdi (${qualLabel}${astStr}) — 1 ek serbest atış!`,
           offSide,
           offSide === this.config.userSide,
         );
@@ -2236,11 +2651,11 @@ export class CoachMatchEngine {
         else this.awayScore += madeBonus;
       } else {
         this.recordPlayStat(offSide, plan.playLabel, { possessions: 1, points: plan.points, fgm: 1, fga: 1 });
-        this.calloutText = isThree ? `+3 ÜÇLÜK!` : `+2 SAYI`;
+        this.calloutText = plan.isReadReact ? (isThree ? '👀 READ & REACT +3!' : '👀 READ & REACT +2!') : isThree ? `+3 ÜÇLÜK!` : `+2 SAYI`;
         this.calloutSide = offSide;
         this.pushFeed(
           'score',
-          `${customTag}${isThree ? '🎯' : '🏀'} ${shooter.shortName} ${isThree ? 'üçlüğü soktu' : isPaint ? 'boyalı alandan bitirdi' : 'orta mesafeyi buldu'} (${qualLabel}${astStr})`,
+          `${rrTag}${customTag}${isThree ? '🎯' : '🏀'} ${shooter.shortName} ${isThree ? 'üçlüğü soktu' : isPaint ? 'boyalı alandan bitirdi' : 'orta mesafeyi buldu'} (${qualLabel}${astStr})`,
           offSide,
           offSide === this.config.userSide,
         );
@@ -2259,21 +2674,7 @@ export class CoachMatchEngine {
         offTeamStats.tpa += 1;
       }
 
-      if (isLiveView) {
-        const hoop = getAttackHoop(offSide);
-        const rebSide: TeamSide = plan.offRebound ? offSide : defSide;
-        const rebDots = this.dots.filter((d) => d.teamSide === rebSide);
-        if (rebDots.length > 0) {
-          const weights = rebDots.map((d) => {
-            const p = this.playerMap.get(d.playerId);
-            const dist = Math.hypot(d.x - hoop.x, d.y - hoop.y);
-            const rebSkill = p ? p.stats.rebounding : 55;
-            return Math.pow(rebSkill, 1.4) / Math.pow(4 + dist, 2.2);
-          });
-          plan.rebounderId = this.rng.weightedPick(rebDots, weights).playerId;
-        }
-      }
-
+      // Note: plan.rebounderId was already locked cleanly at release in resolveLiveReadAndReact!
       const rBox = this.boxMap.get(plan.rebounderId);
       if (rBox) rBox.reb += 1;
       (plan.offRebound ? offTeamStats : defTeamStats).reb += 1;
@@ -2303,10 +2704,35 @@ export class CoachMatchEngine {
       return false;
     }
 
-    if (this.possessionCount % 6 === 0 && this.nextStartTrigger === 'baseline_inbound') {
+    if (this.possessionCount % 5 === 0 && this.nextStartTrigger === 'baseline_inbound') {
       this.runAutoSubstitutions();
     }
     return false;
+  }
+
+  /** Immediately removes a player who commits their 6th personal foul (NBA Foul-Out rule) */
+  private enforceFoulOut(side: TeamSide, fouledOutId: string): void {
+    const lineup = this.getLineup(side);
+    if (!lineup.some((p) => p.id === fouledOutId)) return;
+    const roster = side === 'home' ? this.homeRoster : this.awayRoster;
+    const onCourtIds = new Set(lineup.map((p) => p.id));
+    const replacement = roster
+      .filter((p) => !onCourtIds.has(p.id) && (this.boxMap.get(p.id)?.pf ?? 0) < 6)
+      .sort((a, b) => b.ovr - a.ovr)[0];
+    if (!replacement) return;
+
+    const fouledOutPlayer = this.playerMap.get(fouledOutId);
+    const nextLineup = sortLineupSlots(lineup.map((p) => (p.id === fouledOutId ? replacement : p)));
+    this.setLineup(side, nextLineup);
+    this.syncOnCourtFlags();
+    this.initDotsForCurrentLineups();
+
+    this.pushFeed(
+      'foul',
+      `🚨 6 FAUL — OYUN DIŞI! ${fouledOutPlayer?.shortName ?? ''} 6. faulünü aldı ve kenara geliyor → ${replacement.shortName} oyuna girdi.`,
+      side,
+      true,
+    );
   }
 
   private updateMinutesAndEnergy(sec: number): void {
@@ -2316,12 +2742,13 @@ export class CoachMatchEngine {
         b.minSec += sec;
         const p = this.playerMap.get(id)!;
         const staminaScale = 1.25 - (p.stats.stamina / 100) * 0.45;
+        const ironManMult = hasBadge(p, 'ironMan') ? 0.75 : 1.0;
         const isUserTeam = p.teamId === this.getTeam(this.config.userSide).id;
-        const pressMult = isUserTeam && this.userTactics.defenseScheme === 'press' ? 1.35 : 1.0;
+        const pressMult = isUserTeam && this.userTactics.defenseScheme === 'press' ? 1.42 : 1.0;
         const paceMult = isUserTeam && this.userTactics.pace === 'fast' ? 1.18 : 1.0;
-        b.energy = clamp(b.energy - (sec / 30) * 1.45 * staminaScale * pressMult * paceMult, 15, 100);
+        b.energy = clamp(b.energy - (sec / 30) * 1.5 * staminaScale * ironManMult * pressMult * paceMult, 15, 100);
       } else {
-        b.energy = clamp(b.energy + (sec / 24) * 3.0, 15, 100);
+        b.energy = clamp(b.energy + (sec / 24) * 3.1, 15, 100);
       }
     }
     for (const d of this.dots) d.energy = this.boxMap.get(d.playerId)?.energy ?? 100;
@@ -2347,13 +2774,19 @@ export class CoachMatchEngine {
     this.flushPendingSubs();
     this.nextStartTrigger = 'baseline_inbound';
     this.nextStartCarrierId = null;
+    this.homeQuarterFouls = 0;
+    this.awayQuarterFouls = 0;
 
     if (this.quarter === 2) {
       this.pushFeed('info', `⏱️ DEVRE ARASI! ${this.config.homeTeam.abbrev} ${this.homeScore} - ${this.awayScore} ${this.config.awayTeam.abbrev}`, undefined, true);
       this.quarter = 3;
       this.clockSec = 720;
       this.shotClockSec = 24;
-      for (const b of this.boxMap.values()) b.energy = clamp(b.energy + 22, 30, 100);
+      this.manualPlayCalls.clear();
+      for (const b of this.boxMap.values()) {
+        b.energy = clamp(b.energy + 22, 30, 100);
+        b.mildKnock = false;
+      }
       this.status = 'halftime';
       this.runAutoSubstitutions();
       return;
