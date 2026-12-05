@@ -991,6 +991,11 @@ function transitionToOffseasonAwards(
     mvpName: awards.mvp?.name ?? '-',
   };
 
+  const userTeam = state.teams.find((t) => t.id === state.userTeamId);
+  const ownerHeadline = evaluatedOwner.firedByOwner
+    ? `🚨 GÖREVDEN ALINDIN! ${userTeam?.abbrev ?? state.userTeamId} yönetimi güven kaybı (%${evaluatedOwner.confidence}) sonrası yollarını ayırdı!`
+    : `🏛️ KULÜP SAHİBİ KARNESİ: ${evaluatedOwner.lastSeasonGrade ?? 'B'} (Yönetim Güveni: %${evaluatedOwner.confidence})`;
+
   return {
     ...state,
     phase: 'offseason_awards',
@@ -1006,8 +1011,10 @@ function transitionToOffseasonAwards(
         day: state.currentDay,
         dateStr: `Haziran ${state.seasonYear + 1}`,
         category: 'milestone' as const,
-        headline: `🏛️ KULÜP SAHİBİ KARNESİ: ${evaluatedOwner.lastSeasonGrade ?? 'B'} (Yönetim Güveni: %${evaluatedOwner.confidence})`,
-        detail: evaluatedOwner.lastSeasonSummary,
+        headline: ownerHeadline,
+        detail: evaluatedOwner.firedByOwner
+          ? `${evaluatedOwner.lastSeasonSummary} Yeni kulüp tekliflerinden birini seçerek kariyerine devam et!`
+          : evaluatedOwner.lastSeasonSummary,
         teamIds: [state.userTeamId],
         important: true,
       },

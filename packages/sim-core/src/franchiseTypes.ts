@@ -265,6 +265,18 @@ export interface DraftProspectItem {
 export type OwnerGoalKind = 'title' | 'conf_finals' | 'playoffs' | 'play_in' | 'rebuild_youth';
 export type GmGradeLetter = 'A+' | 'A' | 'B+' | 'B' | 'C' | 'D' | 'F';
 
+export interface GmJobOffer {
+  teamId: string;
+  teamAbbrev: string;
+  teamName: string;
+  primaryColor: string;
+  reason: string;
+  capSpaceM: number;
+  topOvr: number;
+  lastWins: number;
+  lastLosses: number;
+}
+
 export interface OwnerExpectation {
   seasonYear: number;
   goalKind: OwnerGoalKind;
@@ -274,6 +286,8 @@ export interface OwnerExpectation {
   confidence: number; // 0..100 board trust / job security
   lastSeasonGrade?: GmGradeLetter;
   lastSeasonSummary?: string;
+  firedByOwner?: boolean;
+  jobOffers?: GmJobOffer[];
 }
 
 export interface DraftPickSlot {
@@ -295,6 +309,10 @@ export interface FreeAgentOfferStatus {
   rejectedByUserOffer?: boolean;
   userOfferCount?: number;
   cooldownUntilFaDay?: number;
+  competingTeamId?: string;
+  competingTeamAbbrev?: string;
+  competingOfferM?: number;
+  competingYears?: number;
 }
 
 export interface SeasonAwards {

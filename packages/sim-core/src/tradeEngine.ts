@@ -145,8 +145,9 @@ export function isPlayerUntouchable(player: FranchisePlayer, strategy: TeamStrat
 }
 
 /**
- * Nonlinear NBA GM trade value curve (0..1000+ scale):
- * Franchise superstars (92+ OVR, young) cannot be bought with 4 average role players.
+ * Nonlinear NBA GM trade value curve (-280..1000+ scale):
+ *  - Franchise superstars (92+ OVR, young) cannot be bought with 4 average role players.
+ *  - Massively overpaid multi-year contracts carry TRUE NEGATIVE value (require draft picks to dump!).
  */
 export function evaluatePlayerTradeValue(player: FranchisePlayer, seasonYear: number): number {
   const effectiveOvr = Math.max(58, player.ovr);
@@ -161,13 +162,18 @@ export function evaluatePlayerTradeValue(player: FranchisePlayer, seasonYear: nu
   const fairSalary = Math.max(2.4, Math.pow(Math.max(0, effectiveOvr - 68) / 26, 2.0) * 52);
   const yearsLeft = Math.max(1, player.contractExp - seasonYear);
   const salaryDelta = fairSalary - player.salaryM; // positive = bargain contract, negative = overpaid
-  const contractAdjust = salaryDelta * (salaryDelta < 0 ? 4.4 * Math.min(3, yearsLeft * 0.65) : 2.4);
+  const contractAdjust = salaryDelta * (salaryDelta < 0 ? 4.4 * Math.min(3.2, yearsLeft * 0.72) : 2.4);
 
-  // Severe injury discount
+  // Severe injury discount (compounds negative contracts if severely injured & overpaid)
   const injuryPenalty =
     player.injury?.tier === 4 ? 0.72 : player.injury?.tier === 3 ? 0.88 : player.injury ? 0.96 : 1.0;
 
-  return Math.round(Math.max(8, (baseSkill * ageFactor + potUpside + contractAdjust) * injuryPenalty));
+  const rawValue = (baseSkill * ageFactor + potUpside) * injuryPenalty + contractAdjust;
+  if (rawValue < 0) {
+    // True negative asset (albatross contract) — cannot be dumped for a throwaway 2nd rounder!
+    return Math.round(Math.max(-280, rawValue));
+  }
+  return Math.round(Math.max(6, rawValue));
 }
 
 /**
@@ -211,6 +217,7 @@ export function getPlayerValueTier(
     return { label: '🔒 Dokunulmaz', color: '#facc15' };
   }
   const v = evaluatePlayerTradeValue(player, seasonYear);
+  if (v < 0) return { label: '📉 Kötü Kontrat', color: '#ef4444' };
   if (v >= 520) return { label: '★ Süperstar', color: '#facc15' };
   if (v >= 320) return { label: 'A+ Yıldız', color: '#fb923c' };
   if (v >= 175) return { label: 'A İlk 5', color: '#38bdf8' };
@@ -358,7 +365,7 @@ export function evaluateTradeProposal(
   const partnerStepienErr = checkStepienRule('Rakip takım', partnerTeamId, partnerPicks, userPicks, state);
   if (partnerStepienErr) reasons.push(partnerStepienErr);
 
-  // Authentic NBA CBA Salary Matching + 1st & 2nd Apron Restrictions
+  // Authentic NBA CBA Salary Matching + Post-Trade 1st & 2nd Apron Restrictions
   const checkSalaryMatch = (
     teamLabel: string,
     cap: TeamCapSummary,
@@ -370,8 +377,10 @@ export function evaluateTradeProposal(
     const newPayroll = cap.payrollM - outM + inM;
     if (newPayroll <= NBA_CBA.SALARY_CAP_M) return; // Under cap -> always legal!
 
-    const isSecondApron = cap.payrollM >= NBA_CBA.SECOND_APRON_M;
-    const isFirstApron = cap.payrollM >= NBA_CBA.FIRST_APRON_M;
+    // Crossing into 1st or 2nd Apron DURING a trade immediately triggers that Apron's hard-cap rules!
+    const effectivePayroll = Math.max(cap.payrollM, newPayroll);
+    const isSecondApron = effectivePayroll >= NBA_CBA.SECOND_APRON_M;
+    const isFirstApron = effectivePayroll >= NBA_CBA.FIRST_APRON_M;
 
     if (isSecondApron) {
       // 2nd Apron Rule 1: Cannot aggregate multiple outgoing players to acquire a higher single contract!
@@ -379,13 +388,13 @@ export function evaluateTradeProposal(
       const maxInSingle = Math.max(0, ...inPlayers.map((p) => p.salaryM));
       if (outPlayers.length > 1 && maxInSingle > maxOutSingle + 0.1) {
         reasons.push(
-          `2. Apron Kuralı (${teamLabel}): Birden fazla oyuncunun maaşını birleştirip daha yüksek maaşlı ($${maxInSingle.toFixed(1)}M) tek oyuncu alamazsınız.`,
+          `2. Apron Kuralı (${teamLabel}): Birden fazla oyuncunun maaşını birleştirip daha yüksek maaşlı ($${maxInSingle.toFixed(1)}M) tek oyuncu alamazsınız (Takas sonrası bordro $${newPayroll.toFixed(1)}M).`,
         );
       }
       // 2nd Apron Rule 2: Cannot take back more salary than sent out (100% hard cap)
       if (inM > outM + 0.1) {
         reasons.push(
-          `2. Apron Kuralı (${teamLabel}): Gelen maaş ($${inM.toFixed(1)}M) gönderilen maaşı ($${outM.toFixed(1)}M) aşamaz.`,
+          `2. Apron Kuralı (${teamLabel}): Takas sonrası 2. Apron ($${NBA_CBA.SECOND_APRON_M}M) aşılıyor — gelen maaş ($${inM.toFixed(1)}M) gönderileni ($${outM.toFixed(1)}M) aşamaz.`,
         );
       }
       return;
@@ -395,7 +404,7 @@ export function evaluateTradeProposal(
     if (inM > maxAllowedIn + 0.05) {
       const diff = (inM - maxAllowedIn).toFixed(1);
       reasons.push(
-        `${teamLabel} maaş eşleşmesi uymuyor (Gelen $${inM.toFixed(1)}M > İzin verilen $${maxAllowedIn.toFixed(1)}M; $${diff}M fazla).`,
+        `${teamLabel} maaş eşleşmesi uymuyor${isFirstApron ? ' (1. Apron Sınırı)' : ''} (Gelen $${inM.toFixed(1)}M > İzin verilen $${maxAllowedIn.toFixed(1)}M; $${diff}M fazla).`,
       );
     }
   };
@@ -415,9 +424,19 @@ export function evaluateTradeProposal(
     if (rp.ovr >= 77) strongPosCount[rp.pos]++;
   }
 
-  // === STRATEGY-AWARE AI GM VALUATION ===
+  // === STRATEGY-AWARE AI GM VALUATION (supports both positive & negative contracts!) ===
   const evalAssetForPartner = (p: FranchisePlayer, isPartnerLosing: boolean): number => {
     let val = evaluatePlayerTradeValue(p, state.seasonYear);
+
+    if (val < 0) {
+      // Negative-value bad contract: contenders hate absorbing dead money; rebuilders slightly more open (for picks!)
+      if (partnerStrategy.mode === 'contender') {
+        val *= isPartnerLosing ? 1.0 : 1.22;
+      } else if (partnerStrategy.mode === 'rebuilding') {
+        val *= isPartnerLosing ? 0.90 : 0.85;
+      }
+      return val;
+    }
 
     // 1. Strategy alignment (Contender vs Rebuilding vs Playoff)
     if (partnerStrategy.mode === 'rebuilding') {
@@ -453,14 +472,20 @@ export function evaluateTradeProposal(
     picks: DraftPick[],
     isPartnerLosing: boolean,
   ): number => {
-    const pVals = players.map((p) => evalAssetForPartner(p, isPartnerLosing)).sort((a, b) => b - a);
+    const rawPVals = players.map((p) => evalAssetForPartner(p, isPartnerLosing));
+    const posVals = rawPVals.filter((v) => v >= 0).sort((a, b) => b - a);
+    const negVals = rawPVals.filter((v) => v < 0);
     const pkVals = picks.map((pk) => evalPickForPartner(pk, isPartnerLosing)).sort((a, b) => b - a);
     let total = 0;
-    pVals.forEach((v, idx) => {
+    posVals.forEach((v, idx) => {
       // Steep diminishing weight on extra filler players so 5 scrubs can NEVER buy a star!
       const mult = idx === 0 ? 1.0 : idx === 1 ? 0.92 : idx === 2 ? 0.76 : 0.58;
       total += v * mult;
     });
+    // Negative-value bad contracts ALWAYS count at 100% weight (cannot be diluted in slot 4!)
+    for (const nv of negVals) {
+      total += nv;
+    }
     pkVals.forEach((v, idx) => {
       total += v * (idx < 2 ? 1.0 : idx === 2 ? 0.88 : 0.78);
     });
@@ -472,6 +497,7 @@ export function evaluateTradeProposal(
 
   // Untouchable & Superstar protection
   const untouchableAsked = partnerPlayers.find((p) => isPlayerUntouchable(p, partnerStrategy));
+  const userHasBadContract = userPlayers.some((p) => evaluatePlayerTradeValue(p, state.seasonYear) < -25);
   const partnerTopOvr = Math.max(0, ...partnerPlayers.map((p) => p.ovr));
   const userTopOvr = Math.max(0, ...userPlayers.map((p) => p.ovr));
 
@@ -484,8 +510,15 @@ export function evaluateTradeProposal(
     starPremium = 1.07;
   }
 
-  const requiredValue = Math.max(10, partnerOutgoingValue * starPremium);
-  const fairnessRatio = partnerOutgoingValue > 0 ? userOutgoingValue / requiredValue : 0;
+  let fairnessRatio: number;
+  if (partnerOutgoingValue > 0) {
+    const requiredValue = Math.max(10, partnerOutgoingValue * starPremium);
+    fairnessRatio = userOutgoingValue / requiredValue;
+  } else {
+    // Partner is net-dumping a negative-value contract! Accept if user's net package >= partner's net + 8
+    const gap = userOutgoingValue - (partnerOutgoingValue + 8);
+    fairnessRatio = gap >= 0 ? 1.02 + Math.min(0.4, gap / 160) : Math.max(0.15, 0.96 + gap / 160);
+  }
 
   const valid = reasons.length === 0;
   const aiAccepts = valid && fairnessRatio >= 0.98;
@@ -514,8 +547,9 @@ export function evaluateTradeProposal(
     gmReactionTier = 'close';
     gmReactionLabel = 'Pazarlık Yakın';
     gmReactionPct = Math.round(56 + ((fairnessRatio - 0.84) / 0.14) * 22);
-    aiMessage =
-      partnerStrategy.mode === 'rebuilding'
+    aiMessage = userHasBadContract
+      ? 'GM: "Bu ağır kontratı üstlenmemiz için paketi biraz daha tatlandırmalısınız (ek draft hakkı/genç)."'
+      : partnerStrategy.mode === 'rebuilding'
         ? 'GM (Yeniden Yapılanma): "Çok yaklaştık! Bir draft hakkı veya genç bir rotasyon parçası eklerseniz anlaşırız."'
         : 'GM: "Çok yaklaştık ama biraz eksik kalıyor. Ek bir rotasyon oyuncusu veya draft hakkıyla el sıkışabiliriz."';
   } else if (fairnessRatio >= 0.62) {
@@ -524,16 +558,20 @@ export function evaluateTradeProposal(
     gmReactionPct = Math.round(28 + ((fairnessRatio - 0.62) / 0.22) * 26);
     aiMessage = untouchableAsked
       ? `GM: "${untouchableAsked.shortName} bizim dokunulmaz çekirdek yıldızımız! Onu bırakmak için tarihi bir paket gerekir."`
-      : partnerStrategy.mode === 'rebuilding'
-        ? 'GM (Yeniden Yapılanma): "Yaşlı kontratlar değil, 1. tur draft hakları ve genç yetenekler arıyoruz."'
-        : 'GM: "Değer olarak geride kalıyor. En azından 1. tur draft hakkı veya ilk 5 seviyesinde bir oyuncu görmeliyiz."';
+      : userHasBadContract
+        ? 'GM: "Bu kadar yüksek maaşlı bir kontratı bedavaya almayız! Yanına mutlaka 1. tur draft hakkı eklemelisiniz."'
+        : partnerStrategy.mode === 'rebuilding'
+          ? 'GM (Yeniden Yapılanma): "Yaşlı kontratlar değil, 1. tur draft hakları ve genç yetenekler arıyoruz."'
+          : 'GM: "Değer olarak geride kalıyor. En azından 1. tur draft hakkı veya ilk 5 seviyesinde bir oyuncu görmeliyiz."';
   } else {
     gmReactionTier = 'insulted';
     gmReactionLabel = 'Kesin Ret';
-    gmReactionPct = Math.max(8, Math.round(fairnessRatio * 40));
+    gmReactionPct = Math.max(8, Math.round(Math.max(0, fairnessRatio) * 40));
     aiMessage = untouchableAsked
       ? `GM: "${untouchableAsked.shortName} kesinlikle takas masasında değil! Bu teklifi konuşmaya bile gerek yok."`
-      : 'GM: "Bu paketle çekirdek oyuncularımızı bırakmamız imkânsız. Teklifi baştan güçlendirmelisiniz."';
+      : userHasBadContract
+        ? 'GM: "Ağır ve verimsiz bir kontratı bize yıkamazsınız! Büyük draft tazminatı olmadan bu masaya oturmayız."'
+        : 'GM: "Bu paketle çekirdek oyuncularımızı bırakmamız imkânsız. Teklifi baştan güçlendirmelisiniz."';
   }
 
   return {

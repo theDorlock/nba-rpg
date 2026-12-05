@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  getMaxAllowedContractYears,
   getTeamCapSummary,
   NBA_CBA,
   type DraftProspectItem,
@@ -20,6 +21,7 @@ interface FranchiseOffseasonTabProps {
   onOfferFreeAgent: (playerId: string, salaryM: number, years: number) => string;
   onAdvanceFaDay: () => void;
   onStartNextSeason: () => void;
+  onAcceptJobOffer: (teamId: string) => void;
   onInspectPlayer: (player: FranchisePlayer, teamName: string) => void;
 }
 
@@ -62,6 +64,7 @@ export function FranchiseOffseasonTab({
   onOfferFreeAgent,
   onAdvanceFaDay,
   onStartNextSeason,
+  onAcceptJobOffer,
   onInspectPlayer,
 }: FranchiseOffseasonTabProps) {
   const [posFilter, setPosFilter] = useState<'ALL' | Position>('ALL');
@@ -234,12 +237,71 @@ export function FranchiseOffseasonTab({
     const aw = state.lastAwards;
     const champ = aw ? teamMap.get(aw.championTeamId) : null;
     const owner = state.ownerExpectation;
+    const isFired = Boolean(owner?.firedByOwner && owner.jobOffers && owner.jobOffers.length > 0);
     const myReport = state.progressionReport.filter((r) => r.teamId === state.userTeamId);
     const leagueRetired = state.progressionReport.filter((r) => r.retired && r.teamId !== state.userTeamId).slice(0, 8);
 
     return (
       <div className="fr-stack">
-        {owner && owner.lastSeasonGrade && (
+        {isFired && owner?.jobOffers && (
+          <section
+            className="section-card"
+            style={{
+              borderColor: 'var(--accent-red)',
+              background: 'linear-gradient(135deg, rgba(239,68,68,0.14), rgba(15,23,42,0.92))',
+            }}
+          >
+            <div className="section-head">
+              <h2 className="section-title" style={{ color: '#fca5a5' }}>
+                🚨 GÖREVDEN ALINDIN — YENİ KULÜP TEKLİFLERİ
+              </h2>
+              <span className="season-tag" style={{ borderColor: 'var(--accent-red)', color: '#fca5a5' }}>
+                Güven: %{owner.confidence}
+              </span>
+            </div>
+            <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '4px 0 12px' }}>
+              {owner.lastSeasonSummary} Kariyerine devam etmek için aşağıdaki 3 kulüpten birinin GM teklifini kabul etmelisin:
+            </p>
+            <div className="fr-awards-grid">
+              {owner.jobOffers.map((offer) => (
+                <div
+                  key={offer.teamId}
+                  className="fr-award-card"
+                  style={{
+                    borderColor: offer.primaryColor,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span className="fr-team-pill" style={{ background: offer.primaryColor }}>
+                      {offer.teamAbbrev}
+                    </span>
+                    <div>
+                      <strong style={{ fontSize: 14 }}>{offer.teamName}</strong>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        Geçen Sezon: {offer.lastWins}G–{offer.lastLosses}M • En İyi: {offer.topOvr} OVR • Cap: ${offer.capSpaceM}M
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{offer.reason}</div>
+                  <button
+                    type="button"
+                    className="cta-primary"
+                    style={{ width: '100%', justifyContent: 'center', padding: '7px 10px', fontSize: 12 }}
+                    onClick={() => onAcceptJobOffer(offer.teamId)}
+                  >
+                    Teklifi Kabul Et &amp; GM Ol →
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {owner && owner.lastSeasonGrade && !isFired && (
           <section className="section-card fr-owner-card">
             <div className="section-head">
               <h2 className="section-title">🏛️ Kulüp Sahibi Sezon Sonu GM Karnesi</h2>
@@ -260,9 +322,15 @@ export function FranchiseOffseasonTab({
             <h2 className="section-title">
               <Award size={18} /> {state.seasonYear}-{String((state.seasonYear + 1) % 100).padStart(2, '0')} SEZON ÖDÜLLERİ
             </h2>
-            <button type="button" className="cta-primary" onClick={onStartDraft}>
+            <button
+              type="button"
+              className="cta-primary"
+              disabled={isFired}
+              title={isFired ? 'Önce yukarıdan yeni bir kulüp teklifi kabul etmelisin!' : undefined}
+              onClick={onStartDraft}
+            >
               <Sparkles size={16} />
-              NBA Draft Odasına Geç →
+              {isFired ? 'Önce Yeni Kulüp Seç ↑' : 'NBA Draft Odasına Geç →'}
             </button>
           </div>
 
@@ -588,9 +656,11 @@ export function FranchiseOffseasonTab({
 
   const openOfferFor = (p: FranchisePlayer) => {
     const m = state.faMarket[p.id];
+    const maxYrs = getMaxAllowedContractYears(p, Boolean(m?.isBirdRightsForUser));
+    const suggestedSal = Math.max(m?.askingSalaryM ?? NBA_CBA.VET_MIN_M, m?.competingOfferM ?? 0);
     setOfferPlayerId(p.id);
-    setOfferSalary(m?.askingSalaryM ?? NBA_CBA.VET_MIN_M);
-    setOfferYears(m?.askingYears ?? 2);
+    setOfferSalary(suggestedSal);
+    setOfferYears(Math.min(maxYrs, m?.askingYears ?? 2));
     setFaMessage(null);
   };
 
@@ -605,6 +675,7 @@ export function FranchiseOffseasonTab({
 
   const offerTarget = offerPlayerId ? state.freeAgents.find((p) => p.id === offerPlayerId) ?? null : null;
   const offerMarket = offerPlayerId ? state.faMarket[offerPlayerId] : null;
+  const offerMaxYears = offerTarget && offerMarket ? getMaxAllowedContractYears(offerTarget, offerMarket.isBirdRightsForUser) : 4;
 
   return (
     <div className="fr-stack">
@@ -658,16 +729,26 @@ export function FranchiseOffseasonTab({
         <section className="section-card" style={{ borderColor: 'var(--accent-orange)' }}>
           <div className="section-head">
             <h2 className="section-title">
-              📝 Kontrat Teklifi: {offerTarget.name} ({offerTarget.pos} • {offerTarget.ovr} OVR)
+              📝 Kontrat Teklifi: {offerTarget.name} ({offerTarget.pos} • {offerTarget.ovr} OVR • {offerTarget.age} Yaş)
             </h2>
             <button type="button" className="modal-close-btn" onClick={() => setOfferPlayerId(null)}>
               Vazgeç
             </button>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            Oyuncu beklentisi: <strong>${offerMarket.askingSalaryM}M / yıl × {offerMarket.askingYears} yıl</strong>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span>
+              Oyuncu beklentisi: <strong>${offerMarket.askingSalaryM}M / yıl × {offerMarket.askingYears} yıl</strong>
+            </span>
+            {offerMarket.competingTeamAbbrev && offerMarket.competingOfferM && (
+              <span
+                className="fr-scout-tag"
+                style={{ color: '#fb923c', borderColor: '#fb923c', fontSize: 11 }}
+              >
+                🔥 Rakip Teklif: {offerMarket.competingTeamAbbrev} · ${offerMarket.competingOfferM}M × {offerMarket.competingYears ?? offerMarket.askingYears}Y
+              </span>
+            )}
             {offerMarket.isBirdRightsForUser && (
-              <span style={{ color: 'var(--accent-gold)', marginLeft: 8 }}>★ Bird Hakları (Cap üstünde imzalayabilirsin!)</span>
+              <span style={{ color: 'var(--accent-gold)' }}>★ Bird Hakları (Cap üstünde + maks {offerMaxYears}Y!)</span>
             )}
           </div>
           <div className="form-grid-equal">
@@ -684,22 +765,23 @@ export function FranchiseOffseasonTab({
               />
             </div>
             <div className="field">
-              <label htmlFor="fa-yrs-sel">Kontrat Süresi</label>
+              <label htmlFor="fa-yrs-sel">Kontrat Süresi (CBA Maks: {offerMaxYears} Yıl)</label>
               <select
                 id="fa-yrs-sel"
                 className="select"
-                value={offerYears}
+                value={Math.min(offerYears, offerMaxYears)}
                 onChange={(e) => setOfferYears(Number(e.target.value))}
               >
-                <option value={1}>1 Yıl (${offerSalary.toFixed(1)}M Toplam)</option>
-                <option value={2}>2 Yıl (${(offerSalary * 2).toFixed(1)}M Toplam)</option>
-                <option value={3}>3 Yıl (${(offerSalary * 3).toFixed(1)}M Toplam)</option>
-                <option value={4}>4 Yıl (${(offerSalary * 4).toFixed(1)}M Toplam)</option>
+                {Array.from({ length: offerMaxYears }, (_, idx) => idx + 1).map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr} Yıl (${(offerSalary * yr).toFixed(1)}M Toplam)
+                  </option>
+                ))}
               </select>
             </div>
           </div>
           <button type="button" className="cta-primary" onClick={handleSubmitOffer}>
-            Teklifi Sun (${offerSalary.toFixed(1)}M × {offerYears} Yıl)
+            Teklifi Sun (${offerSalary.toFixed(1)}M × {Math.min(offerYears, offerMaxYears)} Yıl)
           </button>
         </section>
       )}
@@ -741,7 +823,7 @@ export function FranchiseOffseasonTab({
                 <th>Yaş</th>
                 <th>OVR</th>
                 <th>POT</th>
-                <th>Beklenti</th>
+                <th>Beklenti &amp; Rakip</th>
                 <th>Hak</th>
                 <th>İşlem</th>
               </tr>
@@ -768,7 +850,12 @@ export function FranchiseOffseasonTab({
                     <td><span className="ovr-badge">{p.ovr}</span></td>
                     <td className="mono">{p.potential}</td>
                     <td className="mono">
-                      ${m?.askingSalaryM ?? NBA_CBA.VET_MIN_M}M × {m?.askingYears ?? 1}Y
+                      <div>${m?.askingSalaryM ?? NBA_CBA.VET_MIN_M}M × {m?.askingYears ?? 1}Y</div>
+                      {m?.competingTeamAbbrev && m?.competingOfferM && (
+                        <div style={{ fontSize: 10, color: '#fb923c', fontWeight: 700 }}>
+                          🔥 {m.competingTeamAbbrev}: ${m.competingOfferM}M
+                        </div>
+                      )}
                     </td>
                     <td>
                       {m?.isBirdRightsForUser ? (

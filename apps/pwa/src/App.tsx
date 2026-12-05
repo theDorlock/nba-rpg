@@ -10,6 +10,7 @@ import {
   enterFreeAgency,
   executeTradeOnState,
   getTeamChemistry,
+  acceptNewGmJob,
   isTeamOnBackToBack,
   makeDraftSelection,
   offerFreeAgentContract,
@@ -568,6 +569,7 @@ export default function App() {
           onOfferFreeAgent={handleOfferFreeAgent}
           onAdvanceFaDay={() => updateFranchise(advanceFreeAgencyDay)}
           onStartNextSeason={() => updateFranchise(startNextSeason)}
+          onAcceptJobOffer={(teamId) => updateFranchise((prev) => acceptNewGmJob(prev, teamId))}
           onOpenPlaybook={() => setPlaybookOpen(true)}
           onInspectPlayer={(player, teamName) => setScoutTarget({ player, teamName })}
         />

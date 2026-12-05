@@ -59,6 +59,7 @@ interface FranchiseHubProps {
   onOfferFreeAgent: (playerId: string, salaryM: number, years: number) => string;
   onAdvanceFaDay: () => void;
   onStartNextSeason: () => void;
+  onAcceptJobOffer: (teamId: string) => void;
   onOpenPlaybook: () => void;
   onInspectPlayer: (player: FranchisePlayer, teamName: string) => void;
 }
@@ -260,6 +261,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
               props.onStartNextSeason();
               setTab('dashboard');
             }}
+            onAcceptJobOffer={props.onAcceptJobOffer}
             onInspectPlayer={props.onInspectPlayer}
           />
         )}
