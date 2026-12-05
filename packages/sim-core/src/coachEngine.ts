@@ -1601,12 +1601,12 @@ export class CoachMatchEngine {
     const teamInteriorDef = Math.max(...defComps.map((c) => c.interiorDef));
 
     let baseMake: number;
-    if (resolvedZone === 'rim') baseMake = 0.62 + (sComp.rimFinish - teamInteriorDef) * 0.24;
-    else if (resolvedZone === 'floater') baseMake = 0.46 + (sComp.floater - teamInteriorDef) * 0.22;
-    else if (resolvedZone === 'mid') baseMake = 0.44 + (sComp.midRange - dComp.perimeterDef) * 0.22;
-    else if (resolvedZone === 'post') baseMake = 0.50 + (sComp.post - dComp.interiorDef) * 0.24;
-    else if (resolvedZone === 'corner3') baseMake = 0.37 + (sComp.threePt - dComp.perimeterDef) * 0.2;
-    else baseMake = 0.34 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+    if (resolvedZone === 'rim') baseMake = 0.605 + (sComp.rimFinish - teamInteriorDef) * 0.24;
+    else if (resolvedZone === 'floater') baseMake = 0.445 + (sComp.floater - teamInteriorDef) * 0.22;
+    else if (resolvedZone === 'mid') baseMake = 0.425 + (sComp.midRange - dComp.perimeterDef) * 0.22;
+    else if (resolvedZone === 'post') baseMake = 0.485 + (sComp.post - dComp.interiorDef) * 0.24;
+    else if (resolvedZone === 'corner3') baseMake = 0.35 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+    else baseMake = 0.32 + (sComp.threePt - dComp.perimeterDef) * 0.2;
 
     const readReactBonus = plan.isReadReact ? 0.03 : 0;
     const makeProb = clamp(baseMake + plan.baseTacticalMod + contestMod + readReactBonus, 0.14, 0.84);
@@ -2253,12 +2253,12 @@ export class CoachMatchEngine {
       );
 
       let baseMake: number;
-      if (shotZone === 'rim') baseMake = 0.62 + (sComp.rimFinish - teamInteriorDef) * 0.24;
-      else if (shotZone === 'floater') baseMake = 0.46 + (sComp.floater - teamInteriorDef) * 0.22;
-      else if (shotZone === 'mid') baseMake = 0.44 + (sComp.midRange - dComp.perimeterDef) * 0.22;
-      else if (shotZone === 'post') baseMake = 0.50 + (sComp.post - dComp.interiorDef) * 0.24;
-      else if (shotZone === 'corner3') baseMake = 0.37 + (sComp.threePt - dComp.perimeterDef) * 0.2;
-      else baseMake = 0.34 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+      if (shotZone === 'rim') baseMake = 0.605 + (sComp.rimFinish - teamInteriorDef) * 0.24;
+      else if (shotZone === 'floater') baseMake = 0.445 + (sComp.floater - teamInteriorDef) * 0.22;
+      else if (shotZone === 'mid') baseMake = 0.425 + (sComp.midRange - dComp.perimeterDef) * 0.22;
+      else if (shotZone === 'post') baseMake = 0.485 + (sComp.post - dComp.interiorDef) * 0.24;
+      else if (shotZone === 'corner3') baseMake = 0.35 + (sComp.threePt - dComp.perimeterDef) * 0.2;
+      else baseMake = 0.32 + (sComp.threePt - dComp.perimeterDef) * 0.2;
 
       const makeProb = clamp(baseMake + baseTacticalMod, 0.14, 0.84);
       const blockProb = isThree ? 0.008 : clamp(0.055 + (teamInteriorDef - 0.65) * 0.13 + (defense === 'drop' ? 0.04 : 0), 0.02, 0.2);
@@ -2308,12 +2308,12 @@ export class CoachMatchEngine {
         : isIntentionalFoul || isFoulUpThree
           ? this.rng.int(2, 3)
           : outcome === 'foul_floor'
-            ? this.rng.int(3, 6)
+            ? this.rng.int(4, 7)
             : this.nextStartTrigger === 'off_rebound'
               ? this.rng.int(6, 10)
               : play === 'fast_break'
-                ? this.rng.int(6, 9)
-                : clamp(this.rng.int(12, 17) + paceDelta, 9, 22);
+                ? this.rng.int(7, 10)
+                : clamp(this.rng.int(13, 18) + paceDelta, 10, 22);
 
     return {
       offenseSide: offSide,
