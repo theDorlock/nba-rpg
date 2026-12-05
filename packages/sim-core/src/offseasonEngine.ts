@@ -310,6 +310,18 @@ export function runOffseasonProgression(state: FranchiseState): {
   const rng = new SeededRng(state.seed + state.seasonYear * 7919);
   const report: ProgressionReportEntry[] = [];
 
+  // Cumulative season training share (closes the last-day youth_dev switching exploit!)
+  const trackedDays = state.trainingDaysByFocus ?? {};
+  const totalTrackedDays = Object.values(trackedDays).reduce((s, v) => s + (v ?? 0), 0);
+  const focusShare = (f: typeof state.trainingFocus): number => {
+    if (totalTrackedDays >= 10) return (trackedDays[f] ?? 0) / totalTrackedDays;
+    return state.trainingFocus === f ? 1 : 0;
+  };
+  const youthShare = focusShare('youth_dev');
+  const shootShare = focusShare('shooting');
+  const defShare = focusShare('defense');
+  const condShare = focusShare('conditioning');
+
   const evolvePlayer = (p: FranchisePlayer): FranchisePlayer | null => {
     const nextAge = p.age + 1;
     const isUserTeam = p.teamId === state.userTeamId;
@@ -339,7 +351,12 @@ export function runOffseasonProgression(state: FranchiseState): {
     if (nextAge <= 23) {
       const gap = Math.max(0, p.potential - p.ovr);
       const baseGrow = Math.min(gap, rng.int(1, 4) + (mpg >= 22 ? 1 : 0));
-      const youthBoost = isUserTeam && state.trainingFocus === 'youth_dev' ? rng.int(1, 2) : 0;
+      const youthBoost =
+        isUserTeam && youthShare >= 0.65
+          ? rng.int(1, 2)
+          : isUserTeam && youthShare >= 0.35
+            ? 1
+            : 0;
       delta = Math.min(gap, baseGrow + youthBoost);
     } else if (nextAge <= 26) {
       const gap = Math.max(0, p.potential - p.ovr);
@@ -367,9 +384,9 @@ export function runOffseasonProgression(state: FranchiseState): {
       const isShoot = k === 'cornerThree' || k === 'topThree' || k === 'midRange';
       const isDef = k === 'perimeterDefense' || k === 'interiorDefense' || k === 'defensiveIQ' || k === 'rebounding';
       let extra = 0;
-      if (isUserTeam && state.trainingFocus === 'shooting' && isShoot) extra += 2;
-      if (isUserTeam && state.trainingFocus === 'defense' && isDef) extra += 2;
-      if (isUserTeam && state.trainingFocus === 'conditioning' && isPhys) extra += 1;
+      if (isUserTeam && isShoot) extra += shootShare >= 0.55 ? 2 : shootShare >= 0.30 ? 1 : 0;
+      if (isUserTeam && isDef) extra += defShare >= 0.55 ? 2 : defShare >= 0.30 ? 1 : 0;
+      if (isUserTeam && isPhys && condShare >= 0.45) extra += 1;
       nextStats[k] = clamp(nextStats[k] + (isPhys ? physDelta : skillDelta) + extra, 30, 99);
     }
 
@@ -766,9 +783,24 @@ export function offerFreeAgentContract(
   const market = state.faMarket[playerId];
   if (!fa || !market) return { state, accepted: false, message: 'Oyuncu artık serbest değil.' };
 
+  if (market.rejectedByUserOffer) {
+    return {
+      state,
+      accepted: false,
+      message: `${fa.shortName} görüşmeleri kapattı — bu sezon takımından yeni teklif kabul etmiyor.`,
+    };
+  }
+  if (market.cooldownUntilFaDay && state.faDay < market.cooldownUntilFaDay) {
+    return {
+      state,
+      accepted: false,
+      message: `${fa.shortName} az önceki teklifi reddetti. Yeni teklif için en az 1 FA günü ilerletmelisin.`,
+    };
+  }
+
   const cap = getTeamCapSummary(state, state.userTeamId);
   if (cap.rosterCount >= NBA_CBA.MAX_ROSTER) {
-    return { state, accepted: false, message: `Kadro dolu (${cap.rosterCount}/${NBA_CBA.MAX_ROSTER}). Önce oyuncu takas et veya gönder.` };
+    return { state, accepted: false, message: `Kadro dolu (${cap.rosterCount}/${NBA_CBA.MAX_ROSTER}). Önce Kadro sekmesinden oyuncu serbest bırak (Waive) veya takas et.` };
   }
 
   // CBA Cap / Bird Rights / MLE / Vet Min eligibility check
@@ -781,29 +813,39 @@ export function offerFreeAgentContract(
     return {
       state,
       accepted: false,
-      message: `Maaş Tavanı yetersiz! Boşluk: $${Math.max(0, cap.capSpaceM).toFixed(1)}M${!state.userMleUsed ? ` • MLE: $${NBA_CBA.MLE_M}M` : ''} • Vet Min: $${NBA_CBA.VET_MIN_M}M`,
+      message: `Maaş Tavanı yetersiz! Boşluk: $${Math.max(0, cap.capSpaceM).toFixed(1)}M${!state.userMleUsed && cap.payrollM < NBA_CBA.SECOND_APRON_M ? ` • MLE: $${NBA_CBA.MLE_M}M` : ''} • Vet Min: $${NBA_CBA.VET_MIN_M}M`,
     };
   }
 
-  // Player decision logic
+  // Player decision logic (combined Bird + Contender discount capped at 8% — closes ~15-20% discount exploit!)
   const userStanding = state.standings[state.userTeamId];
-  const contenderBonus = userStanding && userStanding.wins >= 46 ? 0.06 : 0;
-  const birdBonus = market.isBirdRightsForUser ? 0.05 : 0;
+  const contenderBonus = userStanding && userStanding.wins >= 48 ? 0.045 : 0;
+  const birdBonus = market.isBirdRightsForUser ? 0.045 : 0;
+  const cappedTeamBonus = Math.min(0.08, contenderBonus + birdBonus);
   const offerRatio = salaryM / Math.max(NBA_CBA.VET_MIN_M, market.askingSalaryM);
-  const yearBonus = years >= market.askingYears ? 0.03 : -0.05;
-  const score = offerRatio + contenderBonus + birdBonus + yearBonus;
+  const yearBonus = years >= market.askingYears ? 0.02 : -0.045;
+  const score = offerRatio + cappedTeamBonus + yearBonus;
 
-  if (score < 0.92) {
+  if (score < 0.94) {
+    const nextOfferCount = (market.userOfferCount ?? 0) + 1;
+    const walksAway = score < 0.80 || nextOfferCount >= 2;
     return {
       state: {
         ...state,
         faMarket: {
           ...state.faMarket,
-          [playerId]: { ...market, rejectedByUserOffer: true },
+          [playerId]: {
+            ...market,
+            userOfferCount: nextOfferCount,
+            rejectedByUserOffer: walksAway,
+            cooldownUntilFaDay: walksAway ? undefined : state.faDay + 1,
+          },
         },
       },
       accepted: false,
-      message: `${fa.shortName} teklifi reddetti! En az ~$${round1(market.askingSalaryM * 0.93)}M / ${market.askingYears} yıl bekliyor.`,
+      message: walksAway
+        ? `❌ ${fa.shortName} teklifi hakaret/yetersiz buldu ve masadan kalktı! Artık bu sezon seninle görüşmeyecek.`
+        : `${fa.shortName} teklifi reddetti (1 hakkın kaldı). 1 FA günü bekleyip en az ~$${round1(market.askingSalaryM * 0.94)}M / ${market.askingYears} yıl sunmalısın.`,
     };
   }
 
@@ -1052,6 +1094,8 @@ export function startNextSeason(state: FranchiseState): FranchiseState {
     userMleUsed: false,
     faDay: 1,
     progressionReport: [],
+    trainingDaysByFocus: {},
+    userDeadCapM: 0,
     customStarterIds: cleanedStarters,
     news,
     seed: rng.int(1, 0x7fffffff),

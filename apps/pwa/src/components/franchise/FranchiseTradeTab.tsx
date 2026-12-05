@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
   canTradeNow,
-  evaluatePickTradeValue,
-  evaluatePlayerTradeValue,
   evaluateTradeProposal,
   findTradeBlockOffers,
+  getPickValueTier,
+  getPlayerValueTier,
   getTeamCapSummary,
+  getTeamStrategyProfile,
   NBA_CBA,
   type FranchisePlayer,
   type FranchiseState,
+  type GmReactionTier,
   type SuggestedTradeOffer,
   type TradePackage,
 } from '@nba-rpg/sim-core';
@@ -43,6 +45,8 @@ export function FranchiseTradeTab({
 
   const userCap = useMemo(() => getTeamCapSummary(state, state.userTeamId), [state]);
   const partnerCap = useMemo(() => getTeamCapSummary(state, partnerTeam.id), [state, partnerTeam.id]);
+  const userStrategy = useMemo(() => getTeamStrategyProfile(state, state.userTeamId), [state]);
+  const partnerStrategy = useMemo(() => getTeamStrategyProfile(state, partnerTeam.id), [state, partnerTeam.id]);
   const tradeWindow = useMemo(() => canTradeNow(state), [state]);
 
   const userRoster = useMemo(
@@ -145,7 +149,14 @@ export function FranchiseTradeTab({
         <div className="mini-stats-strip fr-5-cols">
           <div className="mini-stat">
             <span className="mini-stat-label">Takım Maaşı</span>
-            <span className="mini-stat-val">${userCap.payrollM}M</span>
+            <span className="mini-stat-val">
+              ${userCap.payrollM}M
+              {userCap.deadCapM > 0 && (
+                <span style={{ fontSize: 10, color: 'var(--accent-red)', display: 'block' }}>
+                  (${userCap.deadCapM}M Dead Cap)
+                </span>
+              )}
+            </span>
           </div>
           <div className="mini-stat">
             <span className="mini-stat-label">Salary Cap</span>
@@ -228,8 +239,15 @@ export function FranchiseTradeTab({
       {/* Main 2-Team Trade Machine */}
       <section className="section-card">
         <div className="section-head">
-          <h2 className="section-title">🔁 NBA Takas Makinesi (7 Yıllık Draft Haklı)</h2>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <h2 className="section-title">🔁 NBA Takas Makinesi (Stepien &amp; 2. Apron CBA)</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              className="fr-strategy-badge"
+              style={{ color: partnerStrategy.color, borderColor: partnerStrategy.color }}
+              title="AI GM'in güncel sezon stratejisi takas değerlemesini doğrudan etkiler"
+            >
+              {partnerStrategy.label}
+            </span>
             <label htmlFor="partner-team-sel" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
               Takas Ortağı:
             </label>
@@ -258,14 +276,14 @@ export function FranchiseTradeTab({
             <div className="fr-trade-pane-head">
               <strong>{userTeam.fullName} (Gönderdiklerin)</strong>
               <span className="mono">
-                -${evaluation.userOutgoingSalaryM}M • Değer: {evaluation.userOutgoingValue}
+                -${evaluation.userOutgoingSalaryM}M • {userSelPlayers.length} Oyuncu, {userSelPicks.length} Hak
               </span>
             </div>
 
             <div className="fr-trade-list">
               {userRoster.map((p) => {
                 const checked = userSelPlayers.includes(p.id);
-                const val = evaluatePlayerTradeValue(p, state.seasonYear);
+                const tier = getPlayerValueTier(p, state.seasonYear, userStrategy);
                 return (
                   <label key={p.id} className={`fr-trade-row ${checked ? 'selected' : ''}`}>
                     <input
@@ -286,17 +304,19 @@ export function FranchiseTradeTab({
                       {p.name} ({p.ovr})
                     </button>
                     <span className="mono" style={{ fontSize: 11 }}>${p.salaryM}M</span>
-                    <span className="fr-val-tag" title="AI GM Takas Değeri">{val}</span>
+                    <span className="fr-val-tag" style={{ color: tier.color }} title="Piyasa Değeri Sınıfı">
+                      {tier.label}
+                    </span>
                   </label>
                 );
               })}
             </div>
 
-            <div className="fr-pick-section-title">Draft Hakların (7 Yıl)</div>
+            <div className="fr-pick-section-title">Draft Hakların (7 Yıl • Stepien Kuralı Aktif)</div>
             <div className="fr-pick-chips">
               {userPicks.map((pk) => {
                 const checked = userSelPicks.includes(pk.id);
-                const pVal = evaluatePickTradeValue(pk, state);
+                const pTier = getPickValueTier(pk, state);
                 return (
                   <button
                     key={pk.id}
@@ -304,7 +324,7 @@ export function FranchiseTradeTab({
                     className={`fr-pick-chip ${checked ? 'active' : ''}`}
                     onClick={() => toggleItem(setUserSelPicks, pk.id)}
                   >
-                    {pk.year} {pk.round}. Tur ({pk.originalTeamId}) • {pVal}
+                    {pk.year} {pk.round}.T ({pk.originalTeamId}) • <span style={{ color: pTier.color }}>{pTier.label}</span>
                   </button>
                 );
               })}
@@ -323,7 +343,7 @@ export function FranchiseTradeTab({
             <div className="fr-trade-list">
               {partnerRoster.map((p) => {
                 const checked = partnerSelPlayers.includes(p.id);
-                const val = evaluatePlayerTradeValue(p, state.seasonYear);
+                const tier = getPlayerValueTier(p, state.seasonYear, partnerStrategy);
                 return (
                   <label key={p.id} className={`fr-trade-row ${checked ? 'selected' : ''}`}>
                     <input
@@ -344,7 +364,9 @@ export function FranchiseTradeTab({
                       {p.name} ({p.ovr})
                     </button>
                     <span className="mono" style={{ fontSize: 11 }}>${p.salaryM}M</span>
-                    <span className="fr-val-tag" title="AI GM Takas Değeri">{val}</span>
+                    <span className="fr-val-tag" style={{ color: tier.color }} title="Piyasa Değeri Sınıfı">
+                      {tier.label}
+                    </span>
                   </label>
                 );
               })}
@@ -354,7 +376,7 @@ export function FranchiseTradeTab({
             <div className="fr-pick-chips">
               {partnerPicks.map((pk) => {
                 const checked = partnerSelPicks.includes(pk.id);
-                const pVal = evaluatePickTradeValue(pk, state);
+                const pTier = getPickValueTier(pk, state);
                 return (
                   <button
                     key={pk.id}
@@ -362,7 +384,7 @@ export function FranchiseTradeTab({
                     className={`fr-pick-chip ${checked ? 'active' : ''}`}
                     onClick={() => toggleItem(setPartnerSelPicks, pk.id)}
                   >
-                    {pk.year} {pk.round}. Tur ({pk.originalTeamId}) • {pVal}
+                    {pk.year} {pk.round}.T ({pk.originalTeamId}) • <span style={{ color: pTier.color }}>{pTier.label}</span>
                   </button>
                 );
               })}
@@ -370,40 +392,73 @@ export function FranchiseTradeTab({
           </div>
         </div>
 
-        {/* Live Trade Evaluation & AI GM Verdict */}
-        <div className="fr-trade-verdict">
-          <div className="fr-verdict-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              {evaluation.valid && evaluation.aiAccepts ? (
-                <CheckCircle2 size={18} color="#22c55e" />
-              ) : (
-                <XCircle size={18} color="#ef4444" />
+        {/* Live Trade Evaluation & GM Tepki Barı (No Raw Numeric Exploit Leak!) */}
+        {(() => {
+          const reactionColors: Record<GmReactionTier, string> = {
+            invalid: '#ef4444',
+            insulted: '#ef4444',
+            far: '#f97316',
+            close: '#facc15',
+            deal: '#22c55e',
+            steal: '#10b981',
+          };
+          const barColor = reactionColors[evaluation.gmReactionTier];
+          return (
+            <div className="fr-trade-verdict">
+              <div className="fr-verdict-row">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {evaluation.valid && evaluation.aiAccepts ? (
+                    <CheckCircle2 size={18} color="#22c55e" />
+                  ) : (
+                    <XCircle size={18} color={barColor} />
+                  )}
+                  <strong style={{ fontSize: 13 }}>{evaluation.aiMessage}</strong>
+                </div>
+                <span
+                  className="fr-status-pill"
+                  style={{ color: barColor, borderColor: barColor, fontSize: 11 }}
+                >
+                  GM Tepkisi: {evaluation.gmReactionLabel}
+                </span>
+              </div>
+
+              {/* GM Tepki Barı */}
+              <div className="fr-gm-meter">
+                <div className="fr-gm-meter-track">
+                  <div
+                    className="fr-gm-meter-fill"
+                    style={{ width: `${evaluation.gmReactionPct}%`, background: barColor }}
+                  />
+                  <div className="fr-gm-meter-threshold" title="Anlaşma Eşiği" />
+                </div>
+                <div className="fr-gm-meter-labels">
+                  <span>Kesin Ret</span>
+                  <span>Uzak</span>
+                  <span>Pazarlık Yakın</span>
+                  <span style={{ color: '#22c55e', fontWeight: 700 }}>El Sıkışma ✓</span>
+                </div>
+              </div>
+
+              {evaluation.reasons.length > 0 && (
+                <ul className="fr-trade-reasons">
+                  {evaluation.reasons.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
               )}
-              <strong style={{ fontSize: 13 }}>{evaluation.aiMessage}</strong>
+
+              <button
+                type="button"
+                className="cta-primary"
+                disabled={!evaluation.valid || !evaluation.aiAccepts}
+                onClick={handleConfirmTrade}
+              >
+                <ArrowLeftRight size={16} />
+                Takası Onayla &amp; Tamamla
+              </button>
             </div>
-            <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              Değer Dengesi: {evaluation.userOutgoingValue} ↔ {evaluation.partnerOutgoingValue}
-            </span>
-          </div>
-
-          {evaluation.reasons.length > 0 && (
-            <ul className="fr-trade-reasons">
-              {evaluation.reasons.map((r) => (
-                <li key={r}>{r}</li>
-              ))}
-            </ul>
-          )}
-
-          <button
-            type="button"
-            className="cta-primary"
-            disabled={!evaluation.valid || !evaluation.aiAccepts}
-            onClick={handleConfirmTrade}
-          >
-            <ArrowLeftRight size={16} />
-            Takası Onayla &amp; Tamamla
-          </button>
-        </div>
+          );
+        })()}
       </section>
 
       {/* Franchise History */}

@@ -29,6 +29,8 @@ export interface QuickSimInput {
   awayChemistry?: number; // 0..100
   homeB2B?: boolean;
   awayB2B?: boolean;
+  homeTrainingFocus?: TrainingFocus;
+  awayTrainingFocus?: TrainingFocus;
   isPlayoff?: boolean;
 }
 
@@ -289,6 +291,22 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
   const homeOffImpact = computeTacticImpact(homeTactics, awayTactics);
   const awayOffImpact = computeTacticImpact(awayTactics, homeTactics);
 
+  // Subtle authentic in-season training impact (shooting / defense)
+  if (input.homeTrainingFocus === 'shooting') {
+    homeOffImpact.threeFgMod += 0.008;
+    homeOffImpact.midFgMod += 0.008;
+  } else if (input.homeTrainingFocus === 'defense') {
+    awayOffImpact.rimFgMod -= 0.008;
+    awayOffImpact.threeFgMod -= 0.007;
+  }
+  if (input.awayTrainingFocus === 'shooting') {
+    awayOffImpact.threeFgMod += 0.008;
+    awayOffImpact.midFgMod += 0.008;
+  } else if (input.awayTrainingFocus === 'defense') {
+    homeOffImpact.rimFgMod -= 0.008;
+    homeOffImpact.threeFgMod -= 0.007;
+  }
+
   // Pace calculation (~101 baseline possessions per team, split across 4 quarters)
   const totalPoss = Math.round(
     clamp(101.0 + (homeOffImpact.pacePossDelta + awayOffImpact.pacePossDelta) * 0.45 + rng.range(-4, 4), 93, 112),
@@ -492,15 +510,16 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
   };
 
   // === INTERLEAVED 4-QUARTER SIMULATION WITH REAL FATIGUE, FOUL TROUBLE & Q4 CLUTCH ===
-  const drainQuarterEnergy = (units: SimUnit[], tactics: CoachTactics, q: number) => {
+  const drainQuarterEnergy = (units: SimUnit[], tactics: CoachTactics, focus: TrainingFocus | undefined, q: number) => {
     const pressMult = tactics.defenseScheme === 'press' ? 1.38 : 1.0;
     const paceMult = tactics.pace === 'fast' ? 1.15 : tactics.pace === 'slow' ? 0.92 : 1.0;
+    const condMult = focus === 'conditioning' ? 0.90 : 1.0;
     const halfRest = q === 2 ? 12 : 4;
     for (const u of units) {
       const minShare = u.minSec / 2880;
       const staminaScale = 1.22 - (u.player.stats.stamina / 100) * 0.45;
       const ironMult = hasBadge(u.player, 'ironMan') ? 0.75 : 1.0;
-      const drain = 13.5 * minShare * staminaScale * ironMult * pressMult * paceMult;
+      const drain = 13.5 * minShare * staminaScale * ironMult * pressMult * paceMult * condMult;
       u.energy = clamp(u.energy - drain + halfRest, 22, 100);
     }
   };
@@ -519,8 +538,8 @@ export function simulateQuickGame(input: QuickSimInput): QuickSimResult {
     simQuarterPossessions(qPoss, homeUnits, awayUnits, true, homeOffImpact, awayPDef, awayIDef);
     simQuarterPossessions(qPoss, awayUnits, homeUnits, false, awayOffImpact, homePDef, homeIDef);
 
-    drainQuarterEnergy(homeUnits, homeTactics, q);
-    drainQuarterEnergy(awayUnits, awayTactics, q);
+    drainQuarterEnergy(homeUnits, homeTactics, input.homeTrainingFocus, q);
+    drainQuarterEnergy(awayUnits, awayTactics, input.awayTrainingFocus, q);
   }
 
   // Overtime loop if tied

@@ -5,10 +5,12 @@ import {
   type FranchiseState,
 } from './franchiseTypes';
 import { formatSeasonDate } from './scheduleGenerator';
+import type { Position } from './types';
 
 export interface TeamCapSummary {
   teamId: string;
   payrollM: number;
+  deadCapM: number;
   capSpaceM: number;
   taxSpaceM: number;
   luxuryTaxBillM: number;
@@ -17,9 +19,21 @@ export interface TeamCapSummary {
   statusColor: string;
 }
 
+export type TeamStrategyMode = 'contender' | 'playoff' | 'rebuilding';
+
+export interface TeamStrategyProfile {
+  mode: TeamStrategyMode;
+  label: string;
+  shortLabel: string;
+  color: string;
+  wantsPicks: boolean;
+  wantsVeterans: boolean;
+}
+
 export function getTeamCapSummary(state: FranchiseState, teamId: string): TeamCapSummary {
   const roster = state.players.filter((p) => p.teamId === teamId);
-  const payrollM = Math.round(roster.reduce((s, p) => s + p.salaryM, 0) * 10) / 10;
+  const deadCapM = teamId === state.userTeamId ? Math.round((state.userDeadCapM ?? 0) * 10) / 10 : 0;
+  const payrollM = Math.round((roster.reduce((s, p) => s + p.salaryM, 0) + deadCapM) * 10) / 10;
   const capSpaceM = Math.round((NBA_CBA.SALARY_CAP_M - payrollM) * 10) / 10;
   const taxSpaceM = Math.round((NBA_CBA.LUXURY_TAX_M - payrollM) * 10) / 10;
 
@@ -49,6 +63,7 @@ export function getTeamCapSummary(state: FranchiseState, teamId: string): TeamCa
   return {
     teamId,
     payrollM,
+    deadCapM,
     capSpaceM,
     taxSpaceM,
     luxuryTaxBillM,
@@ -56,6 +71,77 @@ export function getTeamCapSummary(state: FranchiseState, teamId: string): TeamCa
     statusLabel,
     statusColor,
   };
+}
+
+function computeTeamTop5Stats(state: FranchiseState, teamId: string): { avgOvr: number; avgAge: number } {
+  const top5 = state.players
+    .filter((p) => p.teamId === teamId)
+    .sort((a, b) => b.ovr - a.ovr)
+    .slice(0, 5);
+  const n = Math.max(1, top5.length);
+  return {
+    avgOvr: top5.reduce((s, p) => s + p.ovr, 0) / n,
+    avgAge: top5.reduce((s, p) => s + p.age, 0) / n,
+  };
+}
+
+function computeLeagueAvgTop5Ovr(state: FranchiseState): number {
+  let sum = 0;
+  for (const t of state.teams) sum += computeTeamTop5Stats(state, t.id).avgOvr;
+  return sum / Math.max(1, state.teams.length);
+}
+
+/**
+ * Classifies an NBA franchise into Contender / Playoff / Rebuilding based on live standings & league-relative top-5 talent.
+ * Drives authentic AI GM trade valuations, pick premiums, veteran discounts, and untouchables.
+ */
+export function getTeamStrategyProfile(state: FranchiseState, teamId: string): TeamStrategyProfile {
+  const { avgOvr: avgTop5Ovr, avgAge: avgTop5Age } = computeTeamTop5Stats(state, teamId);
+
+  const st = state.standings[teamId];
+  const gp = st ? st.wins + st.losses : 0;
+  let winPct: number;
+  if (gp >= 12 && st) {
+    winPct = st.wins / gp;
+  } else {
+    const leagueAvg = computeLeagueAvgTop5Ovr(state);
+    winPct = Math.max(0.22, Math.min(0.78, 0.5 + (avgTop5Ovr - leagueAvg) * 0.055));
+  }
+
+  if (winPct >= 0.57) {
+    return {
+      mode: 'contender',
+      label: '🏆 Şampiyonluk Adayı',
+      shortLabel: 'Şampiyonluk',
+      color: '#facc15',
+      wantsPicks: false,
+      wantsVeterans: true,
+    };
+  }
+  if (winPct < 0.43 || (avgTop5Age <= 25.0 && winPct < 0.48)) {
+    return {
+      mode: 'rebuilding',
+      label: '🏗️ Yeniden Yapılanma',
+      shortLabel: 'Yeniden Yap.',
+      color: '#38bdf8',
+      wantsPicks: true,
+      wantsVeterans: false,
+    };
+  }
+  return {
+    mode: 'playoff',
+    label: '🎯 Playoff Yarışı',
+    shortLabel: 'Playoff',
+    color: '#22c55e',
+    wantsPicks: false,
+    wantsVeterans: true,
+  };
+}
+
+export function isPlayerUntouchable(player: FranchisePlayer, strategy: TeamStrategyProfile): boolean {
+  if (player.ovr >= 91 && player.age <= 28) return true;
+  if (strategy.mode === 'rebuilding' && player.ovr >= 86 && player.age <= 24 && player.potential >= 90) return true;
+  return false;
 }
 
 /**
@@ -75,7 +161,7 @@ export function evaluatePlayerTradeValue(player: FranchisePlayer, seasonYear: nu
   const fairSalary = Math.max(2.4, Math.pow(Math.max(0, effectiveOvr - 68) / 26, 2.0) * 52);
   const yearsLeft = Math.max(1, player.contractExp - seasonYear);
   const salaryDelta = fairSalary - player.salaryM; // positive = bargain contract, negative = overpaid
-  const contractAdjust = salaryDelta * (salaryDelta < 0 ? 4.2 * Math.min(3, yearsLeft * 0.6) : 2.4);
+  const contractAdjust = salaryDelta * (salaryDelta < 0 ? 4.4 * Math.min(3, yearsLeft * 0.65) : 2.4);
 
   // Severe injury discount
   const injuryPenalty =
@@ -84,39 +170,68 @@ export function evaluatePlayerTradeValue(player: FranchisePlayer, seasonYear: nu
   return Math.round(Math.max(8, (baseSkill * ageFactor + potUpside + contractAdjust) * injuryPenalty));
 }
 
+/**
+ * Evaluates a draft pick with Anti-Cheese Future Mean Regression:
+ * Picks 2+ years in the future progressively regress toward league-average (.500),
+ * preventing 1-season tanking from artificially inflating 2030-2033 picks!
+ */
 export function evaluatePickTradeValue(pick: DraftPick, state: FranchiseState): number {
   const st = state.standings[pick.originalTeamId];
   const gamesPlayed = st ? st.wins + st.losses : 0;
-  let winPct = 0.5;
-  if (gamesPlayed >= 6 && st) {
-    winPct = st.wins / gamesPlayed;
+  let currentWinPct = 0.5;
+  if (gamesPlayed >= 8 && st) {
+    currentWinPct = st.wins / gamesPlayed;
   } else {
-    // Early season: estimate strength from top-5 OVR
-    const top5 = state.players
-      .filter((p) => p.teamId === pick.originalTeamId)
-      .sort((a, b) => b.ovr - a.ovr)
-      .slice(0, 5);
-    const avgOvr = top5.reduce((s, p) => s + p.ovr, 0) / Math.max(1, top5.length);
-    winPct = Math.max(0.2, Math.min(0.8, 0.5 + (avgOvr - 80) * 0.032));
+    const avgOvr = computeTeamTop5Stats(state, pick.originalTeamId).avgOvr;
+    const leagueAvg = computeLeagueAvgTop5Ovr(state);
+    currentWinPct = Math.max(0.22, Math.min(0.78, 0.5 + (avgOvr - leagueAvg) * 0.055));
   }
 
-  const yearsOut = Math.max(0, pick.year - state.seasonYear);
-  const timeDiscount = Math.pow(0.93, yearsOut);
+  const yearsOut = Math.max(1, pick.year - state.seasonYear);
+  // Year +1 uses live standing; Year +2..+7 regress steadily toward .500 league average!
+  const currentWeight = yearsOut <= 1 ? 1.0 : Math.pow(0.48, yearsOut - 1);
+  const projectedWinPct = currentWinPct * currentWeight + 0.5 * (1 - currentWeight);
+  const timeDiscount = Math.pow(0.92, Math.max(0, yearsOut - 1));
 
   if (pick.round === 1) {
-    // Projected top lottery pick (~320) vs late contender 1st (~95)
-    const lotteryStrength = Math.pow(Math.max(0, 0.78 - winPct) / 0.58, 1.55);
-    return Math.round((85 + lotteryStrength * 265) * timeDiscount);
+    const lotteryStrength = Math.pow(Math.max(0, 0.78 - projectedWinPct) / 0.58, 1.55);
+    return Math.round((85 + lotteryStrength * 255) * timeDiscount);
   }
-  // 2nd round pick (~22..52)
-  const early2nd = Math.max(0, 0.75 - winPct);
-  return Math.round((20 + early2nd * 45) * timeDiscount);
+  const early2nd = Math.max(0, 0.75 - projectedWinPct);
+  return Math.round((18 + early2nd * 42) * timeDiscount);
+}
+
+/** Qualitative asset badge for UI (replaces raw numeric exploit values!) */
+export function getPlayerValueTier(
+  player: FranchisePlayer,
+  seasonYear: number,
+  ownerStrategy?: TeamStrategyProfile,
+): { label: string; color: string } {
+  if (ownerStrategy && isPlayerUntouchable(player, ownerStrategy)) {
+    return { label: '🔒 Dokunulmaz', color: '#facc15' };
+  }
+  const v = evaluatePlayerTradeValue(player, seasonYear);
+  if (v >= 520) return { label: '★ Süperstar', color: '#facc15' };
+  if (v >= 320) return { label: 'A+ Yıldız', color: '#fb923c' };
+  if (v >= 175) return { label: 'A İlk 5', color: '#38bdf8' };
+  if (v >= 85) return { label: 'B Rotasyon', color: '#22c55e' };
+  return { label: 'C Yedek', color: '#94a3b8' };
+}
+
+export function getPickValueTier(pick: DraftPick, state: FranchiseState): { label: string; color: string } {
+  if (pick.round === 2) return { label: '2. Tur', color: '#94a3b8' };
+  const v = evaluatePickTradeValue(pick, state);
+  if (v >= 220) return { label: 'Lotarya', color: '#facc15' };
+  if (v >= 145) return { label: 'Orta 1.T', color: '#38bdf8' };
+  return { label: 'Geç 1.T', color: '#22c55e' };
 }
 
 export interface TradePackage {
   playerIds: string[];
   pickIds: string[];
 }
+
+export type GmReactionTier = 'invalid' | 'insulted' | 'far' | 'close' | 'deal' | 'steal';
 
 export interface TradeEvaluationResult {
   valid: boolean;
@@ -128,6 +243,10 @@ export interface TradeEvaluationResult {
   userOutgoingValue: number;
   partnerOutgoingValue: number;
   fairnessRatio: number; // > 1.0 means partner gets more value
+  partnerStrategy: TeamStrategyProfile;
+  gmReactionTier: GmReactionTier;
+  gmReactionLabel: string;
+  gmReactionPct: number; // 0..100 visual meter for GM Tepki Barı
 }
 
 export function canTradeNow(state: FranchiseState): { allowed: boolean; reason?: string } {
@@ -143,6 +262,44 @@ export function canTradeNow(state: FranchiseState): { allowed: boolean; reason?:
   return { allowed: true };
 }
 
+/**
+ * Authentic NBA Stepien Rule:
+ * No franchise may trade future 1st-round picks such that they are left with ZERO 1st-round picks
+ * in two consecutive future drafts.
+ */
+function checkStepienRule(
+  teamLabel: string,
+  teamId: string,
+  outgoingPicks: DraftPick[],
+  incomingPicks: DraftPick[],
+  state: FranchiseState,
+): string | null {
+  const outgoingFirsts = outgoingPicks.filter((pk) => pk.round === 1);
+  if (outgoingFirsts.length === 0) return null;
+
+  const outIds = new Set(outgoingFirsts.map((pk) => pk.id));
+  const futureYearsWithFirst = new Set<number>();
+
+  for (const pk of state.draftPicks) {
+    if (pk.round === 1 && pk.year > state.seasonYear && pk.ownerTeamId === teamId && !outIds.has(pk.id)) {
+      futureYearsWithFirst.add(pk.year);
+    }
+  }
+  for (const pk of incomingPicks) {
+    if (pk.round === 1 && pk.year > state.seasonYear) {
+      futureYearsWithFirst.add(pk.year);
+    }
+  }
+
+  const maxYear = state.seasonYear + 7;
+  for (let yr = state.seasonYear + 1; yr < maxYear; yr++) {
+    if (!futureYearsWithFirst.has(yr) && !futureYearsWithFirst.has(yr + 1)) {
+      return `Stepien Kuralı İhlali: ${teamLabel} üst üste 2 sezon (${yr} ve ${yr + 1}) 1. tur draft hakkı olmadan kalamaz.`;
+    }
+  }
+  return null;
+}
+
 export function evaluateTradeProposal(
   state: FranchiseState,
   userTeamId: string,
@@ -151,6 +308,7 @@ export function evaluateTradeProposal(
   partnerOffers: TradePackage,
 ): TradeEvaluationResult {
   const reasons: string[] = [];
+  const partnerStrategy = getTeamStrategyProfile(state, partnerTeamId);
   const windowCheck = canTradeNow(state);
   if (!windowCheck.allowed && windowCheck.reason) {
     reasons.push(windowCheck.reason);
@@ -177,7 +335,7 @@ export function evaluateTradeProposal(
   const userOutgoingSalaryM = Math.round(userPlayers.reduce((s, p) => s + p.salaryM, 0) * 10) / 10;
   const partnerOutgoingSalaryM = Math.round(partnerPlayers.reduce((s, p) => s + p.salaryM, 0) * 10) / 10;
 
-  // Check roster size constraints (12..18)
+  // Check roster size constraints (12..20)
   const userCap = getTeamCapSummary(state, userTeamId);
   const partnerCap = getTeamCapSummary(state, partnerTeamId);
   const userAfterCount = userCap.rosterCount - userPlayers.length + partnerPlayers.length;
@@ -194,17 +352,46 @@ export function evaluateTradeProposal(
     reasons.push(`Rakip takımda en az ${NBA_CBA.MIN_ROSTER} oyuncu kalmalı (${partnerAfterCount}).`);
   }
 
-  // NBA CBA Salary Matching check for both sides
+  // Authentic NBA Stepien Rule for both teams
+  const userStepienErr = checkStepienRule('Senin takımın', userTeamId, userPicks, partnerPicks, state);
+  if (userStepienErr) reasons.push(userStepienErr);
+  const partnerStepienErr = checkStepienRule('Rakip takım', partnerTeamId, partnerPicks, userPicks, state);
+  if (partnerStepienErr) reasons.push(partnerStepienErr);
+
+  // Authentic NBA CBA Salary Matching + 1st & 2nd Apron Restrictions
   const checkSalaryMatch = (
     teamLabel: string,
     cap: TeamCapSummary,
+    outPlayers: FranchisePlayer[],
+    inPlayers: FranchisePlayer[],
     outM: number,
     inM: number,
   ) => {
     const newPayroll = cap.payrollM - outM + inM;
     if (newPayroll <= NBA_CBA.SALARY_CAP_M) return; // Under cap -> always legal!
-    const isApron = cap.payrollM >= NBA_CBA.FIRST_APRON_M;
-    const maxAllowedIn = isApron ? outM * 1.1 + 0.5 : outM * 1.25 + 2.5;
+
+    const isSecondApron = cap.payrollM >= NBA_CBA.SECOND_APRON_M;
+    const isFirstApron = cap.payrollM >= NBA_CBA.FIRST_APRON_M;
+
+    if (isSecondApron) {
+      // 2nd Apron Rule 1: Cannot aggregate multiple outgoing players to acquire a higher single contract!
+      const maxOutSingle = Math.max(0, ...outPlayers.map((p) => p.salaryM));
+      const maxInSingle = Math.max(0, ...inPlayers.map((p) => p.salaryM));
+      if (outPlayers.length > 1 && maxInSingle > maxOutSingle + 0.1) {
+        reasons.push(
+          `2. Apron Kuralı (${teamLabel}): Birden fazla oyuncunun maaşını birleştirip daha yüksek maaşlı ($${maxInSingle.toFixed(1)}M) tek oyuncu alamazsınız.`,
+        );
+      }
+      // 2nd Apron Rule 2: Cannot take back more salary than sent out (100% hard cap)
+      if (inM > outM + 0.1) {
+        reasons.push(
+          `2. Apron Kuralı (${teamLabel}): Gelen maaş ($${inM.toFixed(1)}M) gönderilen maaşı ($${outM.toFixed(1)}M) aşamaz.`,
+        );
+      }
+      return;
+    }
+
+    const maxAllowedIn = isFirstApron ? outM * 1.0 + 0.5 : outM * 1.25 + 2.5;
     if (inM > maxAllowedIn + 0.05) {
       const diff = (inM - maxAllowedIn).toFixed(1);
       reasons.push(
@@ -214,53 +401,139 @@ export function evaluateTradeProposal(
   };
 
   if (userPlayers.length > 0 || partnerPlayers.length > 0) {
-    checkSalaryMatch('Senin takımının', userCap, userOutgoingSalaryM, partnerOutgoingSalaryM);
-    checkSalaryMatch('Rakip takımın', partnerCap, partnerOutgoingSalaryM, userOutgoingSalaryM);
+    checkSalaryMatch('Senin takımının', userCap, userPlayers, partnerPlayers, userOutgoingSalaryM, partnerOutgoingSalaryM);
+    checkSalaryMatch('Rakip takımın', partnerCap, partnerPlayers, userPlayers, partnerOutgoingSalaryM, userOutgoingSalaryM);
   }
 
-  // AI GM Valuation (bundle penalty prevents 5 bench scrubs buying 1 superstar)
-  const bundleValue = (players: FranchisePlayer[], picks: DraftPick[]): number => {
-    const pVals = players.map((p) => evaluatePlayerTradeValue(p, state.seasonYear)).sort((a, b) => b - a);
-    const pkVals = picks.map((pk) => evaluatePickTradeValue(pk, state)).sort((a, b) => b - a);
+  // === PARTNER POSITIONAL NEED MAP ===
+  const partnerOutIds = new Set(partnerPlayers.map((p) => p.id));
+  const partnerRemainingRoster = state.players.filter(
+    (p) => p.teamId === partnerTeamId && !partnerOutIds.has(p.id),
+  );
+  const strongPosCount: Record<Position, number> = { PG: 0, SG: 0, SF: 0, PF: 0, C: 0 };
+  for (const rp of partnerRemainingRoster) {
+    if (rp.ovr >= 77) strongPosCount[rp.pos]++;
+  }
+
+  // === STRATEGY-AWARE AI GM VALUATION ===
+  const evalAssetForPartner = (p: FranchisePlayer, isPartnerLosing: boolean): number => {
+    let val = evaluatePlayerTradeValue(p, state.seasonYear);
+
+    // 1. Strategy alignment (Contender vs Rebuilding vs Playoff)
+    if (partnerStrategy.mode === 'rebuilding') {
+      if (p.age <= 23 && p.potential >= 84) val *= 1.15;
+      else if (p.age >= 31) val *= isPartnerLosing ? 0.90 : 0.72; // Rebuilders refuse to pay full value for aging vets!
+    } else if (partnerStrategy.mode === 'contender') {
+      if (p.ovr >= 82 && p.age <= 34) val *= isPartnerLosing ? 1.14 : 1.09; // Contenders prize win-now stars!
+      if (p.ovr < 75 && p.age <= 21) val *= 0.88; // Raw projects help less right now
+    }
+
+    // 2. Positional need for incoming players (prevents hoarding 5 PGs on an AI team)
+    if (!isPartnerLosing) {
+      const count = strongPosCount[p.pos];
+      if (count === 0 && p.ovr >= 77) val *= 1.10; // Fills glaring starting hole!
+      else if (count >= 3) val *= 0.82; // Already logjammed at this position!
+    }
+
+    return val;
+  };
+
+  const evalPickForPartner = (pk: DraftPick, isPartnerLosing: boolean): number => {
+    let val = evaluatePickTradeValue(pk, state);
+    if (partnerStrategy.mode === 'rebuilding') {
+      val *= pk.round === 1 ? (isPartnerLosing ? 1.22 : 1.16) : 1.08;
+    } else if (partnerStrategy.mode === 'contender') {
+      val *= isPartnerLosing ? 0.96 : 0.88;
+    }
+    return val;
+  };
+
+  const bundleValue = (
+    players: FranchisePlayer[],
+    picks: DraftPick[],
+    isPartnerLosing: boolean,
+  ): number => {
+    const pVals = players.map((p) => evalAssetForPartner(p, isPartnerLosing)).sort((a, b) => b - a);
+    const pkVals = picks.map((pk) => evalPickForPartner(pk, isPartnerLosing)).sort((a, b) => b - a);
     let total = 0;
     pVals.forEach((v, idx) => {
-      // Diminishing weight on extra filler pieces beyond top 2 assets
-      const mult = idx === 0 ? 1.0 : idx === 1 ? 0.94 : idx === 2 ? 0.84 : 0.72;
+      // Steep diminishing weight on extra filler players so 5 scrubs can NEVER buy a star!
+      const mult = idx === 0 ? 1.0 : idx === 1 ? 0.92 : idx === 2 ? 0.76 : 0.58;
       total += v * mult;
     });
     pkVals.forEach((v, idx) => {
-      total += v * (idx < 2 ? 1.0 : 0.9);
+      total += v * (idx < 2 ? 1.0 : idx === 2 ? 0.88 : 0.78);
     });
     return Math.round(total);
   };
 
-  const userOutgoingValue = bundleValue(userPlayers, userPicks);
-  const partnerOutgoingValue = bundleValue(partnerPlayers, partnerPicks);
+  const userOutgoingValue = bundleValue(userPlayers, userPicks, false);
+  const partnerOutgoingValue = bundleValue(partnerPlayers, partnerPicks, true);
 
-  // Superstar protection: if partner gives up a 90+ OVR franchise star, demand slight premium
+  // Untouchable & Superstar protection
+  const untouchableAsked = partnerPlayers.find((p) => isPlayerUntouchable(p, partnerStrategy));
   const partnerTopOvr = Math.max(0, ...partnerPlayers.map((p) => p.ovr));
   const userTopOvr = Math.max(0, ...userPlayers.map((p) => p.ovr));
-  const starPremium = partnerTopOvr >= 90 && userTopOvr < 88 ? 1.14 : partnerTopOvr >= 86 ? 1.05 : 1.0;
+
+  let starPremium = 1.0;
+  if (untouchableAsked && userTopOvr < 90) {
+    starPremium = 1.38; // Requires a historic haul to pry away a franchise cornerstone!
+  } else if (partnerTopOvr >= 90 && userTopOvr < 88) {
+    starPremium = 1.20;
+  } else if (partnerTopOvr >= 86) {
+    starPremium = 1.07;
+  }
 
   const requiredValue = Math.max(10, partnerOutgoingValue * starPremium);
   const fairnessRatio = partnerOutgoingValue > 0 ? userOutgoingValue / requiredValue : 0;
 
   const valid = reasons.length === 0;
-  const aiAccepts = valid && fairnessRatio >= 0.97;
+  const aiAccepts = valid && fairnessRatio >= 0.98;
 
+  let gmReactionTier: GmReactionTier;
+  let gmReactionLabel: string;
+  let gmReactionPct: number;
   let aiMessage: string;
+
   if (!valid) {
-    aiMessage = 'NBA Maaş Tavanı veya kadro kuralları nedeniyle bu takas şu an onaylanamaz.';
-  } else if (fairnessRatio >= 1.12) {
-    aiMessage = 'GM: "Bu teklif tam aradığımız paket! Hiç düşünmeden el sıkışıyoruz."';
-  } else if (fairnessRatio >= 0.97) {
-    aiMessage = 'GM: "İki taraf için de adil ve mantıklı bir anlaşma. Takası onaylıyoruz!"';
+    gmReactionTier = 'invalid';
+    gmReactionLabel = 'CBA Kural İhlali';
+    gmReactionPct = 0;
+    aiMessage = 'NBA CBA (Maaş Tavanı, Stepien veya Apron) kuralları nedeniyle bu takas onaylanamaz.';
+  } else if (fairnessRatio >= 1.14) {
+    gmReactionTier = 'steal';
+    gmReactionLabel = 'Anında Kabul!';
+    gmReactionPct = 100;
+    aiMessage = `GM (${partnerStrategy.shortLabel}): "Bu teklif stratejimize mükemmel uyuyor! Hiç düşünmeden el sıkışıyoruz."`;
+  } else if (fairnessRatio >= 0.98) {
+    gmReactionTier = 'deal';
+    gmReactionLabel = 'El Sıkışma';
+    gmReactionPct = Math.min(96, Math.round(80 + (fairnessRatio - 0.98) * 100));
+    aiMessage = `GM (${partnerStrategy.shortLabel}): "İki taraf için de mantıklı bir paket. Takası onaylıyoruz!"`;
   } else if (fairnessRatio >= 0.84) {
-    aiMessage = 'GM: "Çok yaklaştık ama biraz eksik kalıyor. Bir 2. tur hakkı veya rotasyon oyuncusu eklerseniz anlaşırız."';
-  } else if (fairnessRatio >= 0.65) {
-    aiMessage = 'GM: "Değer olarak geride kalıyor. En azından 1. tur draft hakkı veya daha etkili bir oyuncu görmemiz lazım."';
+    gmReactionTier = 'close';
+    gmReactionLabel = 'Pazarlık Yakın';
+    gmReactionPct = Math.round(56 + ((fairnessRatio - 0.84) / 0.14) * 22);
+    aiMessage =
+      partnerStrategy.mode === 'rebuilding'
+        ? 'GM (Yeniden Yapılanma): "Çok yaklaştık! Bir draft hakkı veya genç bir rotasyon parçası eklerseniz anlaşırız."'
+        : 'GM: "Çok yaklaştık ama biraz eksik kalıyor. Ek bir rotasyon oyuncusu veya draft hakkıyla el sıkışabiliriz."';
+  } else if (fairnessRatio >= 0.62) {
+    gmReactionTier = 'far';
+    gmReactionLabel = 'Uzak';
+    gmReactionPct = Math.round(28 + ((fairnessRatio - 0.62) / 0.22) * 26);
+    aiMessage = untouchableAsked
+      ? `GM: "${untouchableAsked.shortName} bizim dokunulmaz çekirdek yıldızımız! Onu bırakmak için tarihi bir paket gerekir."`
+      : partnerStrategy.mode === 'rebuilding'
+        ? 'GM (Yeniden Yapılanma): "Yaşlı kontratlar değil, 1. tur draft hakları ve genç yetenekler arıyoruz."'
+        : 'GM: "Değer olarak geride kalıyor. En azından 1. tur draft hakkı veya ilk 5 seviyesinde bir oyuncu görmeliyiz."';
   } else {
-    aiMessage = 'GM: "Bu paketle çekirdek oyuncularımızı bırakmamız mümkün değil. Teklifi ciddi şekilde güçlendirmelisiniz."';
+    gmReactionTier = 'insulted';
+    gmReactionLabel = 'Kesin Ret';
+    gmReactionPct = Math.max(8, Math.round(fairnessRatio * 40));
+    aiMessage = untouchableAsked
+      ? `GM: "${untouchableAsked.shortName} kesinlikle takas masasında değil! Bu teklifi konuşmaya bile gerek yok."`
+      : 'GM: "Bu paketle çekirdek oyuncularımızı bırakmamız imkânsız. Teklifi baştan güçlendirmelisiniz."';
   }
 
   return {
@@ -273,6 +546,10 @@ export function evaluateTradeProposal(
     userOutgoingValue,
     partnerOutgoingValue,
     fairnessRatio,
+    partnerStrategy,
+    gmReactionTier,
+    gmReactionLabel,
+    gmReactionPct,
   };
 }
 

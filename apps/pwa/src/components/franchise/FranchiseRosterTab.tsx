@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   INJURY_TIER_META,
+  NBA_CBA,
   TRAINING_FOCUS_META,
   type CoachTactics,
   type FranchisePlayer,
@@ -15,6 +16,7 @@ interface FranchiseRosterTabProps {
   onToggleStarter: (playerId: string) => void;
   onChangeTraining: (focus: TrainingFocus) => void;
   onChangeTactics: (next: Partial<CoachTactics>) => void;
+  onWaivePlayer: (playerId: string) => string;
   onOpenPlaybook: () => void;
   onInspectPlayer: (player: FranchisePlayer, teamName: string) => void;
 }
@@ -25,9 +27,13 @@ export function FranchiseRosterTab({
   onToggleStarter,
   onChangeTraining,
   onChangeTactics,
+  onWaivePlayer,
   onOpenPlaybook,
   onInspectPlayer,
 }: FranchiseRosterTabProps) {
+  const [confirmWaiveId, setConfirmWaiveId] = useState<string | null>(null);
+  const [waiveFeedback, setWaiveFeedback] = useState<string | null>(null);
+
   const userTeam = state.teams.find((t) => t.id === state.userTeamId)!;
   const starterSet = useMemo(() => new Set(state.customStarterIds), [state.customStarterIds]);
 
@@ -42,16 +48,33 @@ export function FranchiseRosterTab({
       });
   }, [state.players, state.userTeamId, starterSet]);
 
+  const canWaive = roster.length > NBA_CBA.MIN_ROSTER;
+  const trainingDays = state.trainingDaysByFocus ?? {};
+  const totalTrainingDays = Object.values(trainingDays).reduce((s, v) => s + (v ?? 0), 0);
+
+  const handleWaiveClick = (p: FranchisePlayer) => {
+    if (!canWaive) return;
+    if (confirmWaiveId !== p.id) {
+      setConfirmWaiveId(p.id);
+      return;
+    }
+    const msg = onWaivePlayer(p.id);
+    setConfirmWaiveId(null);
+    setWaiveFeedback(msg);
+  };
+
   return (
     <div className="fr-stack">
       {/* Roster & Rotation Table */}
       <section className="section-card">
         <div className="section-head">
           <h2 className="section-title">
-            👥 {userTeam.fullName} Kadrosu ({roster.length} Oyuncu)
+            👥 {userTeam.fullName} Kadrosu ({roster.length}/{NBA_CBA.MAX_ROSTER} Oyuncu)
           </h2>
           <span className="season-tag">İlk 5 Seçili: {state.customStarterIds.length}/5</span>
         </div>
+
+        {waiveFeedback && <div className="fr-alert-info">{waiveFeedback}</div>}
 
         <div style={{ overflowX: 'auto' }}>
           <table className="fr-table">
@@ -69,6 +92,7 @@ export function FranchiseRosterTab({
                 <th>APG</th>
                 <th>Moral</th>
                 <th>Sağlık</th>
+                <th>İşlem</th>
               </tr>
             </thead>
             <tbody>
@@ -82,6 +106,7 @@ export function FranchiseRosterTab({
                 const moraleColor =
                   p.morale >= 80 ? 'var(--accent-green)' : p.morale >= 60 ? 'var(--accent-sky)' : p.morale >= 45 ? 'var(--accent-gold)' : 'var(--accent-red)';
                 const injMeta = p.injury ? INJURY_TIER_META[p.injury.tier] : null;
+                const isConfirming = confirmWaiveId === p.id;
                 return (
                   <tr key={p.id} className={isStarter ? 'fr-row-me' : ''}>
                     <td>
@@ -133,6 +158,24 @@ export function FranchiseRosterTab({
                         <span style={{ color: 'var(--accent-green)', fontSize: 11 }}>Sağlıklı</span>
                       )}
                     </td>
+                    <td>
+                      <button
+                        type="button"
+                        className={`fr-waive-btn ${isConfirming ? 'confirm' : ''}`}
+                        disabled={!canWaive}
+                        onClick={() => handleWaiveClick(p)}
+                        onBlur={() => {
+                          if (isConfirming) setConfirmWaiveId(null);
+                        }}
+                        title={
+                          canWaive
+                            ? `Oyuncuyu serbest bırak (Waive). $${p.salaryM}M maaş bu sezon Dead Cap kalır.`
+                            : `Minimum ${NBA_CBA.MIN_ROSTER} oyuncu gereklidir.`
+                        }
+                      >
+                        {isConfirming ? 'Emin misin?' : 'Waive'}
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
@@ -145,12 +188,20 @@ export function FranchiseRosterTab({
       <div className="fr-two-col">
         <section className="section-card">
           <div className="section-head">
-            <h2 className="section-title">🏋️ Haftalık Antrenman Programı</h2>
+            <h2 className="section-title">🏋️ Sezonluk Antrenman Programı</h2>
+            <span className="season-tag" title="Sezon sonu gelişimi yıl boyunca bu programda geçirilen gün oranına göre hesaplanır">
+              {totalTrainingDays} Gün Birikimli
+            </span>
           </div>
+          <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
+            Sezon arası gelişim bonusu, yıl boyunca bu programda geçirilen toplam gün payına göre verilir (son gün değiştirmek çalışmaz).
+          </p>
           <div className="fr-training-grid">
             {(Object.keys(TRAINING_FOCUS_META) as TrainingFocus[]).map((key) => {
               const meta = TRAINING_FOCUS_META[key];
               const active = state.trainingFocus === key;
+              const days = trainingDays[key] ?? 0;
+              const pct = totalTrainingDays > 0 ? Math.round((days / totalTrainingDays) * 100) : 0;
               return (
                 <button
                   key={key}
@@ -158,7 +209,14 @@ export function FranchiseRosterTab({
                   className={`fr-training-card ${active ? 'active' : ''}`}
                   onClick={() => onChangeTraining(key)}
                 >
-                  <strong>{meta.label}</strong>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 6 }}>
+                    <strong>{meta.label}</strong>
+                    {days > 0 && (
+                      <span className="mono" style={{ fontSize: 10, color: active ? 'var(--accent-orange)' : 'var(--text-muted)' }}>
+                        {days}g (%{pct})
+                      </span>
+                    )}
+                  </div>
                   <span className="fr-training-short">{meta.shortDesc}</span>
                   <span className="fr-training-detail">{meta.detail}</span>
                 </button>

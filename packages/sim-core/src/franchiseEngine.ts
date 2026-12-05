@@ -215,6 +215,8 @@ export function createNewFranchise(
     ],
     userTactics,
     trainingFocus: 'balanced',
+    trainingDaysByFocus: {},
+    userDeadCapM: 0,
     customStarterIds: pickDefaultStarterIds(players, userTeam.id),
     remainingProspectPool: db.draftProspects.map((p) => ({ ...p })),
     seed,
@@ -990,6 +992,8 @@ export function simSingleScheduledGame(state: FranchiseState, gameId: string): F
     awayChemistry: getTeamChemistry(state, awayTeam.id).score,
     homeB2B: isTeamOnBackToBack(state, homeTeam.id, game.day),
     awayB2B: isTeamOnBackToBack(state, awayTeam.id, game.day),
+    homeTrainingFocus: homeTeam.id === state.userTeamId ? state.trainingFocus : 'balanced',
+    awayTrainingFocus: awayTeam.id === state.userTeamId ? state.trainingFocus : 'balanced',
     isPlayoff: game.stage !== 'regular',
   });
 
@@ -1081,9 +1085,19 @@ export function advanceOneDay(state: FranchiseState, stopForUserGame = false): F
     return { ...p, injury: { ...p.injury, daysRemaining: rem } };
   });
 
+  // Accumulate regular-season training days for the active trainingFocus (closes last-day switching exploit!)
+  const nextTrainingDays =
+    cur.phase === 'regular_season'
+      ? {
+          ...(cur.trainingDaysByFocus ?? {}),
+          [cur.trainingFocus]: ((cur.trainingDaysByFocus ?? {})[cur.trainingFocus] ?? 0) + 1,
+        }
+      : cur.trainingDaysByFocus;
+
   cur = {
     ...cur,
     players: nextPlayers,
+    trainingDaysByFocus: nextTrainingDays,
     news: recoveredNews.length > 0 ? [...recoveredNews, ...cur.news].slice(0, 120) : cur.news,
   };
 
@@ -1157,6 +1171,91 @@ export function simToMilestone(
     safety++;
   }
   return cur;
+}
+
+/**
+ * Waives a player from the user's roster to open a roster spot (e.g., at 20/20 roster limit).
+ * Authentic NBA CBA Anti-Cheese: their guaranteed current-season salary stays as Dead Cap for this season!
+ */
+export function waivePlayerFromRoster(
+  state: FranchiseState,
+  playerId: string,
+): { state: FranchiseState; ok: boolean; message: string } {
+  const target = state.players.find((p) => p.id === playerId && p.teamId === state.userTeamId);
+  if (!target) {
+    return { state, ok: false, message: 'Oyuncu kadronda bulunamadı.' };
+  }
+  const userRoster = state.players.filter((p) => p.teamId === state.userTeamId);
+  if (userRoster.length <= NBA_CBA.MIN_ROSTER) {
+    return {
+      state,
+      ok: false,
+      message: `Kadronda en az ${NBA_CBA.MIN_ROSTER} oyuncu bulunmalıdır (şu an ${userRoster.length}).`,
+    };
+  }
+
+  const nextPlayers = state.players.filter((p) => p.id !== playerId);
+  const waivedFa: FranchisePlayer = {
+    ...target,
+    teamId: 'FA',
+    morale: Math.max(45, target.morale - 15),
+    yearsWithTeam: 0,
+  };
+  const nextFreeAgents = [waivedFa, ...state.freeAgents].sort((a, b) => b.ovr - a.ovr);
+
+  const nextFaMarket = { ...state.faMarket };
+  if (state.phase === 'offseason_free_agency') {
+    nextFaMarket[target.id] = {
+      playerId: target.id,
+      askingSalaryM: NBA_CBA.VET_MIN_M,
+      askingYears: 1,
+      isBirdRightsForUser: false,
+      formerTeamId: 'FA',
+      rejectedByUserOffer: true, // Waived player won't immediately re-sign with the team that cut them!
+    };
+  }
+
+  const nextStarters = state.customStarterIds.filter((id) => id !== playerId);
+  const remainingSorted = nextPlayers.filter((p) => p.teamId === state.userTeamId).sort((a, b) => b.ovr - a.ovr);
+  const nextTactics: CoachTactics = {
+    ...state.userTactics,
+    primaryOptionId:
+      state.userTactics.primaryOptionId === playerId ? (remainingSorted[0]?.id ?? null) : state.userTactics.primaryOptionId,
+    secondaryOptionId:
+      state.userTactics.secondaryOptionId === playerId ? (remainingSorted[1]?.id ?? null) : state.userTactics.secondaryOptionId,
+  };
+
+  const addedDeadCap = Math.round(((state.userDeadCapM ?? 0) + target.salaryM) * 10) / 10;
+  const userTeam = state.teams.find((t) => t.id === state.userTeamId);
+  const nextNews: LeagueNewsItem[] = [
+    {
+      id: `waive-${state.seasonYear}-${state.currentDay}-${playerId}`,
+      day: state.currentDay,
+      dateStr: formatSeasonDate(state.seasonYear, state.currentDay),
+      category: 'fa' as const,
+      headline: `✂️ SERBEST BIRAKILDI (WAIVE): ${userTeam?.abbrev} — ${target.name} (${target.ovr} OVR)`,
+      detail: `Kadro kontenjanı açıldı (${userRoster.length - 1}/${NBA_CBA.MAX_ROSTER}). $${target.salaryM}M garanti maaş bu sezon Dead Cap olarak kalır.`,
+      teamIds: [state.userTeamId],
+      important: true,
+    },
+    ...state.news,
+  ].slice(0, 120);
+
+  return {
+    state: {
+      ...state,
+      players: nextPlayers,
+      freeAgents: nextFreeAgents,
+      faMarket: nextFaMarket,
+      customStarterIds: nextStarters,
+      userTactics: nextTactics,
+      userDeadCapM: addedDeadCap,
+      news: nextNews,
+      updatedAt: Date.now(),
+    },
+    ok: true,
+    message: `${target.name} serbest bırakıldı (Waive). Kadro: ${userRoster.length - 1}/${NBA_CBA.MAX_ROSTER} (Bu sezon $${target.salaryM}M Dead Cap).`,
+  };
 }
 
 export function getFranchiseSummary(state: FranchiseState): FranchiseSummaryMeta {

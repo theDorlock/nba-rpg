@@ -20,6 +20,7 @@ import {
   simToNextUserGame,
   snapshotToCompactBox,
   startNextSeason,
+  waivePlayerFromRoster,
   type BroadcastMode,
   type CoachMatchConfig,
   type CoachMatchSnapshot,
@@ -407,6 +408,16 @@ export default function App() {
     return res.message;
   };
 
+  const handleWaivePlayer = (playerId: string): string => {
+    if (!franchise) return '';
+    const res = waivePlayerFromRoster(franchise, playerId);
+    if (res.ok) {
+      setFranchise(res.state);
+      void saveFranchise(res.state).then(() => refreshSavedList());
+    }
+    return res.message;
+  };
+
   return (
     <div className="fm-app-shell">
       {snapshot ? (
@@ -489,6 +500,7 @@ export default function App() {
           onToggleStarter={handleToggleStarter}
           onChangeTraining={handleChangeTraining}
           onChangeTactics={handleChangeFranchiseTactics}
+          onWaivePlayer={handleWaivePlayer}
           onExecuteTrade={handleExecuteTrade}
           onStartDraft={() => updateFranchise(prepareOffseasonDraft)}
           onDraftSelect={(prospectId) => updateFranchise((prev) => makeDraftSelection(prev, prospectId))}

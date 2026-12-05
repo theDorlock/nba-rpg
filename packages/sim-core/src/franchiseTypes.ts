@@ -269,6 +269,8 @@ export interface FreeAgentOfferStatus {
   isBirdRightsForUser: boolean;
   formerTeamId: string;
   rejectedByUserOffer?: boolean;
+  userOfferCount?: number;
+  cooldownUntilFaDay?: number;
 }
 
 export interface SeasonAwards {
@@ -364,6 +366,10 @@ export interface FranchiseState {
   news: LeagueNewsItem[];
   userTactics: CoachTactics;
   trainingFocus: TrainingFocus;
+  /** Cumulative regular-season calendar days spent on each training focus (closes last-day switching exploit) */
+  trainingDaysByFocus?: Partial<Record<TrainingFocus, number>>;
+  /** Guaranteed salary remaining on cap this season from waived players (anti-cheese CBA rule) */
+  userDeadCapM?: number;
   customStarterIds: string[];
   /** Unseen real prospects pool carried across seasons (for 2027, 2028) */
   remainingProspectPool: Array<{

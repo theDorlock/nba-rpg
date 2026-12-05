@@ -524,6 +524,9 @@ export function FranchiseOffseasonTab({
             <tbody>
               {faList.slice(0, 45).map((p) => {
                 const m = state.faMarket[p.id];
+                const isRejected = Boolean(m?.rejectedByUserOffer);
+                const isCooldown = Boolean(!isRejected && m?.cooldownUntilFaDay && state.faDay < m.cooldownUntilFaDay);
+                const offersLeft = Math.max(0, 2 - (m?.userOfferCount ?? 0));
                 return (
                   <tr key={p.id} className={m?.isBirdRightsForUser ? 'fr-row-me' : ''}>
                     <td><span className="fm-pos-tag">{p.pos}</span></td>
@@ -550,14 +553,24 @@ export function FranchiseOffseasonTab({
                       )}
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className="cta-secondary"
-                        style={{ padding: '5px 10px', fontSize: 11 }}
-                        onClick={() => openOfferFor(p)}
-                      >
-                        Teklif Ver
-                      </button>
+                      {isRejected ? (
+                        <span style={{ color: 'var(--accent-red)', fontSize: 11, fontWeight: 700 }}>
+                          Görüşmeyi Kesti
+                        </span>
+                      ) : isCooldown ? (
+                        <span style={{ color: 'var(--accent-gold)', fontSize: 11, fontWeight: 600 }}>
+                          1 Gün Bekle ({offersLeft} hak)
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cta-secondary"
+                          style={{ padding: '5px 10px', fontSize: 11 }}
+                          onClick={() => openOfferFor(p)}
+                        >
+                          {offersLeft === 1 ? 'Son Teklif' : 'Teklif Ver'}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

@@ -44,6 +44,7 @@ interface FranchiseHubProps {
   onToggleStarter: (playerId: string) => void;
   onChangeTraining: (focus: TrainingFocus) => void;
   onChangeTactics: (next: Partial<CoachTactics>) => void;
+  onWaivePlayer: (playerId: string) => string;
   onExecuteTrade: (partnerTeamId: string, userOffers: TradePackage, partnerOffers: TradePackage) => void;
   onStartDraft: () => void;
   onDraftSelect: (prospectId?: string) => void;
@@ -203,6 +204,7 @@ export function FranchiseHub(props: FranchiseHubProps) {
             onToggleStarter={props.onToggleStarter}
             onChangeTraining={props.onChangeTraining}
             onChangeTactics={props.onChangeTactics}
+            onWaivePlayer={props.onWaivePlayer}
             onOpenPlaybook={props.onOpenPlaybook}
             onInspectPlayer={props.onInspectPlayer}
           />
