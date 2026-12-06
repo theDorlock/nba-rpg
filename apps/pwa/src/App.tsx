@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   advanceFreeAgencyDay,
   advanceOneDay,
@@ -45,7 +45,12 @@ import rawNbaData from './data/nba-data.json';
 import { BoxScoreModal } from './components/BoxScoreModal';
 import { CoachDeskPanel } from './components/CoachDeskPanel';
 import { CoachLobbyScreen } from './components/CoachLobbyScreen';
-import { CourtCanvas, type CourtCanvasHandle } from './components/CourtCanvas';
+import {
+  CourtCanvas,
+  type BroadcastHighlight,
+  type CourtCameraMode,
+  type CourtCanvasHandle,
+} from './components/CourtCanvas';
 import { FranchiseHub } from './components/franchise/FranchiseHub';
 import { FranchiseStartScreen } from './components/franchise/FranchiseStartScreen';
 import { PlaybookEditorModal } from './components/PlaybookEditorModal';
@@ -90,12 +95,94 @@ export default function App() {
   const [speed, setSpeed] = useState<1 | 2 | 4>(1);
   const [paused, setPaused] = useState(false);
   const [showTrails, setShowTrails] = useState(true);
+  const [cameraMode, setCameraMode] = useState<CourtCameraMode>('tv25d');
+  const [activeHighlight, setActiveHighlight] = useState<BroadcastHighlight | null>(null);
+  const lastHighlightFeedIdRef = useRef<string | null>(null);
   const [boxOpen, setBoxOpen] = useState(false);
   const [playbookOpen, setPlaybookOpen] = useState(false);
   const [scoutTarget, setScoutTarget] = useState<{ player: Player; teamName: string } | null>(null);
 
   const speedRef = useRef<1 | 2 | 4>(1);
   const pausedRef = useRef(false);
+
+  const playerHeights = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of nbaDb.players) map[p.id] = p.heightIn;
+    if (franchise) {
+      for (const p of franchise.players) map[p.id] = p.heightIn;
+    }
+    return map;
+  }, [franchise]);
+
+  // Trigger TNT/ESPN Broadcast Highlight Pop-Up on big live plays (3PT, And-1, Block, Steal, Clutch Paint)
+  useEffect(() => {
+    if (!snapshot || snapshot.feed.length === 0) return;
+    const latest = snapshot.feed[0];
+    if (!latest || latest.id === lastHighlightFeedIdRef.current) return;
+
+    const txt = latest.text;
+    let tag: string | null = null;
+    let accentColor = '#facc15';
+    let heavyImpact = false;
+
+    if (txt.includes('FAUL VE SAYI')) {
+      tag = '💥 AND-1 • FAUL VE SAYI!';
+      accentColor = '#f97316';
+      heavyImpact = true;
+    } else if (txt.includes('üçlüğü soktu')) {
+      tag = '🔥 +3 ÜÇLÜK!';
+      accentColor = '#facc15';
+    } else if (txt.toLowerCase().includes('blok')) {
+      tag = '🖐️ DEV BLOK!';
+      accentColor = '#ef4444';
+      heavyImpact = true;
+    } else if (txt.includes('pası kesti') || txt.toLowerCase().includes('top çal')) {
+      tag = '🔒 TOP ÇALMA!';
+      accentColor = '#38bdf8';
+    } else if (txt.includes('boyalı alandan bitirdi') && (snapshot.quarter >= 4 || latest.isUserInvolved)) {
+      tag = '⚡ BOYALIDA BİTİRİŞ!';
+      accentColor = '#fb923c';
+      heavyImpact = true;
+    }
+
+    if (!tag) return;
+    lastHighlightFeedIdRef.current = latest.id;
+
+    // Match the featured player from live box scores (longest shortName first to avoid partial collisions)
+    const allBox = [...snapshot.homeBox, ...snapshot.awayBox].sort(
+      (a, b) => b.shortName.length - a.shortName.length,
+    );
+    const matched = allBox.find((b) => txt.includes(b.shortName));
+    if (!matched) return;
+
+    const isHomePlayer = snapshot.homeBox.some((b) => b.playerId === matched.playerId);
+    const team = isHomePlayer ? snapshot.homeTeam : snapshot.awayTeam;
+    const statParts = [`${matched.pts} SAYI`];
+    if (matched.tpm >= 2 && txt.includes('üçlüğü')) statParts.push(`${matched.tpm} ÜÇLÜK`);
+    else if (matched.blk >= 1 && txt.toLowerCase().includes('blok')) statParts.push(`${matched.blk} BLOK`);
+    else if (matched.stl >= 1 && (txt.includes('pası kesti') || txt.toLowerCase().includes('top çal'))) statParts.push(`${matched.stl} TÇ`);
+    else if (matched.ast >= 3) statParts.push(`${matched.ast} AST`);
+    else if (matched.reb >= 4) statParts.push(`${matched.reb} RİB`);
+
+    setActiveHighlight({
+      id: latest.id,
+      tag,
+      accentColor,
+      playerId: matched.playerId,
+      playerName: matched.name,
+      jersey: matched.jersey,
+      ovr: matched.ovr,
+      teamAbbrev: team.abbrev,
+      teamColor: team.primaryColor,
+      statLine: statParts.join(' • '),
+      heavyImpact,
+    });
+
+    const timer = window.setTimeout(() => {
+      setActiveHighlight((cur) => (cur?.id === latest.id ? null : cur));
+    }, 3100);
+    return () => window.clearTimeout(timer);
+  }, [snapshot]);
 
   const refreshSavedList = useCallback(async () => {
     const list = await listSavedFranchises();
@@ -491,9 +578,11 @@ export default function App() {
                 speed={speed}
                 paused={paused}
                 showTrails={showTrails}
+                cameraMode={cameraMode}
                 onCycleSpeed={handleCycleSpeed}
                 onCycleBroadcastMode={handleCycleBroadcastMode}
                 onToggleTrails={() => setShowTrails((t) => !t)}
+                onToggleCameraMode={() => setCameraMode((m) => (m === 'tv25d' ? 'top2d' : 'tv25d'))}
                 onTogglePause={() => setPaused((p) => !p)}
                 onOpenBoxScore={() => setBoxOpen(true)}
               />
@@ -503,6 +592,10 @@ export default function App() {
                 homeTeam={snapshot.homeTeam}
                 awayTeam={snapshot.awayTeam}
                 showTrails={showTrails}
+                cameraMode={cameraMode}
+                playerHeights={playerHeights}
+                highlight={activeHighlight}
+                momentum={snapshot.momentum}
               />
 
               <PlayByPlayFeed feed={snapshot.feed} />

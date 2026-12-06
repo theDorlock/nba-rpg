@@ -1,5 +1,6 @@
 import type { BroadcastMode, CoachMatchSnapshot } from '@nba-rpg/sim-core';
-import { BarChart3, Pause, PenTool, Play } from 'lucide-react';
+import { BarChart3, Pause, PenTool, Play, Video } from 'lucide-react';
+import type { CourtCameraMode } from './CourtCanvas';
 import { TeamCrest } from './TeamCrest';
 
 interface ScoreboardBarProps {
@@ -7,9 +8,11 @@ interface ScoreboardBarProps {
   speed: 1 | 2 | 4;
   paused: boolean;
   showTrails: boolean;
+  cameraMode: CourtCameraMode;
   onCycleSpeed: () => void;
   onCycleBroadcastMode: () => void;
   onToggleTrails: () => void;
+  onToggleCameraMode: () => void;
   onTogglePause: () => void;
   onOpenBoxScore: () => void;
 }
@@ -25,9 +28,11 @@ export function ScoreboardBar({
   speed,
   paused,
   showTrails,
+  cameraMode,
   onCycleSpeed,
   onCycleBroadcastMode,
   onToggleTrails,
+  onToggleCameraMode,
   onTogglePause,
   onOpenBoxScore,
 }: ScoreboardBarProps) {
@@ -86,6 +91,16 @@ export function ScoreboardBar({
       </div>
 
       <div className="sb-actions">
+        <button
+          type="button"
+          className={`icon-btn ${cameraMode === 'tv25d' ? 'active' : ''}`}
+          onClick={onToggleCameraMode}
+          title={cameraMode === 'tv25d' ? 'Kamera: 2.5D TV Yayını (2D Taktik için tıkla)' : 'Kamera: 2D Taktik (2.5D TV için tıkla)'}
+          style={{ gap: 3, padding: '0 6px', width: 'auto', fontSize: 10.5 }}
+        >
+          <Video size={12} />
+          <span>{cameraMode === 'tv25d' ? '2.5D' : '2D'}</span>
+        </button>
         <button
           type="button"
           className={`icon-btn ${showTrails ? 'active-gold' : ''}`}

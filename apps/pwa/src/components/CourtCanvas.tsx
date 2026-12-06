@@ -1,15 +1,33 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   COURT_H,
   COURT_W,
   LEFT_HOOP,
   RIGHT_HOOP,
+  type CourtDot,
   type CourtFrame,
   type DefenseScheme,
   type Team,
   type TrailSample,
 } from '@nba-rpg/sim-core';
+import { PlayerAvatar } from './PlayerAvatar';
 import { getTeamLogoUrls } from './TeamCrest';
+
+export type CourtCameraMode = 'tv25d' | 'top2d';
+
+export interface BroadcastHighlight {
+  id: string;
+  tag: string;
+  accentColor: string;
+  playerId: string;
+  playerName: string;
+  jersey?: number;
+  ovr?: number;
+  teamAbbrev: string;
+  teamColor: string;
+  statLine: string;
+  heavyImpact?: boolean;
+}
 
 export interface CourtCanvasHandle {
   renderFrame: (frame: CourtFrame) => void;
@@ -19,6 +37,10 @@ interface CourtCanvasProps {
   homeTeam: Team;
   awayTeam: Team;
   showTrails: boolean;
+  cameraMode: CourtCameraMode;
+  playerHeights?: Record<string, number>;
+  highlight?: BroadcastHighlight | null;
+  momentum?: number;
 }
 
 const THREE_PT_RADIUS_FT = 23.75;
@@ -34,6 +56,18 @@ const DEFENSE_LABELS: Record<DefenseScheme, string> = {
   drop: 'Drop',
   press: 'Tam Saha Baskı',
 };
+
+const SKIN_TONES = ['#6b3e26', '#8d5524', '#a86b3c', '#c68642', '#d9a074', '#e8be9e', '#56311d', '#7c4a2a'];
+const HAIR_TONES = ['#141210', '#231b15', '#342419', '#1c1816', '#0d0c0b'];
+
+function hashId(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -53,19 +87,153 @@ function isLightColor(hex: string): boolean {
   return (r * 299 + g * 587 + b * 114) / 1000 > 158;
 }
 
-/** True 1:1 isotropic fit of the full 94x50ft NBA court inside any landscape/portrait container */
-function getFullCourtMetrics(viewW: number, viewH: number) {
-  const padFtX = 2.6;
-  const padFtY = 3.2;
-  const pxPerFt = Math.min(viewW / (COURT_W + padFtX * 2), viewH / (COURT_H + padFtY * 2));
-  const courtPxW = COURT_W * pxPerFt;
-  const courtPxH = COURT_H * pxPerFt;
-  const offsetX = (viewW - courtPxW) / 2;
-  const offsetY = (viewH - courtPxH) / 2;
-  return { pxPerFt, courtPxW, courtPxH, offsetX, offsetY };
+/** Unified projection interface for both Classic 2D and Broadcast 2.5D TV Camera */
+interface CourtProjection {
+  mode: CourtCameraMode;
+  w: number;
+  h: number;
+  pxPerFt: number;
+  offsetX: number;
+  offsetY: number;
+  courtPxW: number;
+  courtPxH: number;
+  topY: number;
+  botY: number;
+  topHalfW: number;
+  botHalfW: number;
+  ledTopY: number;
+  ledH: number;
+  project: (ftX: number, ftY: number, zFt?: number) => { x: number; y: number; scale: number };
 }
 
-function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team, centerLogoImg?: HTMLImageElement | null) {
+function createProjection(viewW: number, viewH: number, mode: CourtCameraMode): CourtProjection {
+  if (mode === 'top2d') {
+    const padFtX = 2.6;
+    const padFtY = 3.2;
+    const pxPerFt = Math.min(viewW / (COURT_W + padFtX * 2), viewH / (COURT_H + padFtY * 2));
+    const courtPxW = COURT_W * pxPerFt;
+    const courtPxH = COURT_H * pxPerFt;
+    const offsetX = (viewW - courtPxW) / 2;
+    const offsetY = (viewH - courtPxH) / 2;
+    return {
+      mode,
+      w: viewW,
+      h: viewH,
+      pxPerFt,
+      offsetX,
+      offsetY,
+      courtPxW,
+      courtPxH,
+      topY: offsetY,
+      botY: offsetY + courtPxH,
+      topHalfW: courtPxW / 2,
+      botHalfW: courtPxW / 2,
+      ledTopY: 0,
+      ledH: 0,
+      project: (ftX, ftY, zFt = 0) => ({
+        x: offsetX + ftX * pxPerFt,
+        y: offsetY + ftY * pxPerFt - zFt * pxPerFt * 0.52,
+        scale: 1,
+      }),
+    };
+  }
+
+  // === 2.5D NBA TV BROADCAST PERSPECTIVE CAMERA ===
+  // Leaves ~22% upper bowl for crowd + arena spotlights + live LED fascia board
+  const cx = viewW / 2;
+  const maxBotW = viewW * 0.94;
+  const maxCourtH = viewH * 0.67;
+  // Maintain realistic foreshortened NBA broadcast aspect (~2.18:1)
+  const targetRatio = 2.22;
+  let botW = maxBotW;
+  let courtPxH = botW / targetRatio;
+  if (courtPxH > maxCourtH) {
+    courtPxH = maxCourtH;
+    botW = courtPxH * targetRatio;
+  }
+  const topWidthRatio = 0.82;
+  const topW = botW * topWidthRatio;
+  const botY = Math.min(viewH - 12, viewH * 0.935);
+  const topY = botY - courtPxH;
+  const ledH = Math.max(15, Math.min(24, viewH * 0.052));
+  const ledTopY = Math.max(8, topY - ledH - 6);
+  const pxPerFt = (botW * 0.91) / COURT_W;
+
+  const project = (ftX: number, ftY: number, zFt = 0) => {
+    const u = ftX / COURT_W; // 0..1
+    const v = ftY / COURT_H; // 0 (far) .. 1 (near)
+    // Gentle perspective curve so far half compresses slightly more than near half
+    const vPersp = Math.pow(Math.max(0, Math.min(1, v)), 1.07);
+    const rowW = topW + (botW - topW) * vPersp;
+    const scale = topWidthRatio + (1 - topWidthRatio) * vPersp;
+    const x = cx + (u - 0.5) * rowW;
+    const yFloor = topY + vPersp * courtPxH;
+    // Vertical 3D height rises UP on screen proportional to perspective depth
+    const zPx = zFt * pxPerFt * 0.92 * scale;
+    return { x, y: yFloor - zPx, scale };
+  };
+
+  return {
+    mode,
+    w: viewW,
+    h: viewH,
+    pxPerFt,
+    offsetX: cx - botW / 2,
+    offsetY: topY,
+    courtPxW: botW,
+    courtPxH,
+    topY,
+    botY,
+    topHalfW: topW / 2,
+    botHalfW: botW / 2,
+    ledTopY,
+    ledH,
+    project,
+  };
+}
+
+/** Draws a projected polygon or polyline in court feet coordinates */
+function traceFtPoly(
+  ctx: CanvasRenderingContext2D,
+  proj: CourtProjection,
+  pts: Array<[number, number]>,
+  close = false,
+) {
+  ctx.beginPath();
+  pts.forEach(([fx, fy], idx) => {
+    const p = proj.project(fx, fy);
+    if (idx === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  });
+  if (close) ctx.closePath();
+}
+
+function traceFtArc(
+  ctx: CanvasRenderingContext2D,
+  proj: CourtProjection,
+  cxFt: number,
+  cyFt: number,
+  rFt: number,
+  aStart: number,
+  aEnd: number,
+  steps = 28,
+) {
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i++) {
+    const ang = aStart + ((aEnd - aStart) * i) / steps;
+    const p = proj.project(cxFt + Math.cos(ang) * rFt, cyFt + Math.sin(ang) * rFt);
+    if (i === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  }
+}
+
+/** Draws the complete static arena + court floor for either 2.5D TV or Classic 2D mode */
+function drawStaticCourt(
+  canvas: HTMLCanvasElement,
+  homeTeam: Team,
+  mode: CourtCameraMode,
+  centerLogoImg?: HTMLImageElement | null,
+) {
   const rect = canvas.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return;
 
@@ -79,282 +247,371 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team, centerLo
 
   const w = rect.width;
   const h = rect.height;
-  const { pxPerFt, courtPxW, courtPxH, offsetX, offsetY } = getFullCourtMetrics(w, h);
-  const sx = (ftX: number) => offsetX + ftX * pxPerFt;
-  const sy = (ftY: number) => offsetY + ftY * pxPerFt;
-  const sLen = (ft: number) => ft * pxPerFt;
-
-  // Dark stadium floor surround + subtle overhead vignette
-  const stadiumGrad = ctx.createRadialGradient(w / 2, h / 2, courtPxH * 0.2, w / 2, h / 2, Math.max(w, h) * 0.72);
-  stadiumGrad.addColorStop(0, '#182132');
-  stadiumGrad.addColorStop(1, '#090c12');
-  ctx.fillStyle = stadiumGrad;
-  ctx.fillRect(0, 0, w, h);
-
+  const proj = createProjection(w, h, mode);
+  const { pxPerFt } = proj;
   const [hr, hg, hb] = hexToRgb(homeTeam.primaryColor);
   const [sr, sg, sb] = hexToRgb(homeTeam.secondaryColor || '#facc15');
 
-  // Home-team colored NBA court apron border (authentic arena perimeter!)
-  const apronPadX = Math.max(8, pxPerFt * 2.1);
-  const apronPadY = Math.max(7, pxPerFt * 1.9);
+  // 1. Dark Arena Backdrop + Overhead Spotlights
+  const stadiumGrad = ctx.createRadialGradient(w / 2, h * 0.25, h * 0.08, w / 2, h * 0.5, Math.max(w, h) * 0.78);
+  stadiumGrad.addColorStop(0, '#182132');
+  stadiumGrad.addColorStop(0.65, '#0d111a');
+  stadiumGrad.addColorStop(1, '#07090e');
+  ctx.fillStyle = stadiumGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Upper Bowl Seating Rows in 2.5D TV Mode
+  if (mode === 'tv25d') {
+    const bowlBottom = proj.ledTopY;
+    const tierCount = 5;
+    for (let t = 0; t < tierCount; t++) {
+      const y1 = (bowlBottom * t) / tierCount;
+      const y2 = (bowlBottom * (t + 1)) / tierCount;
+      ctx.fillStyle = t % 2 === 0 ? 'rgba(18, 24, 38, 0.85)' : 'rgba(13, 18, 29, 0.92)';
+      ctx.fillRect(0, y1, w, y2 - y1 + 0.5);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+      ctx.fillRect(0, y2 - 1, w, 1);
+    }
+
+    // Warm overhead stadium spotlight cones casting down from rafters
+    const spotXs = [w * 0.22, w * 0.5, w * 0.78];
+    for (const sxPos of spotXs) {
+      const cone = ctx.createLinearGradient(sxPos, 0, sxPos, proj.botY * 0.85);
+      cone.addColorStop(0, 'rgba(255, 232, 188, 0.14)');
+      cone.addColorStop(0.45, 'rgba(255, 232, 188, 0.04)');
+      cone.addColorStop(1, 'rgba(255, 232, 188, 0)');
+      ctx.fillStyle = cone;
+      ctx.beginPath();
+      ctx.moveTo(sxPos - 14, 0);
+      ctx.lineTo(sxPos + 14, 0);
+      ctx.lineTo(sxPos + w * 0.18, proj.botY * 0.85);
+      ctx.lineTo(sxPos - w * 0.18, proj.botY * 0.85);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // 2. Home-Team Colored Court Apron (Trapezoid in 2.5D, Rect in 2D)
+  const apronFtX = 3.2;
+  const apronFtY = 2.6;
   ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.86)`;
-  ctx.beginPath();
-  ctx.roundRect(offsetX - apronPadX, offsetY - apronPadY, courtPxW + apronPadX * 2, courtPxH + apronPadY * 2, 5);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 22;
+  traceFtPoly(
+    ctx,
+    proj,
+    [
+      [-apronFtX, -apronFtY],
+      [COURT_W + apronFtX, -apronFtY],
+      [COURT_W + apronFtX, COURT_H + apronFtY],
+      [-apronFtX, COURT_H + apronFtY],
+    ],
+    true,
+  );
+  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.88)`;
   ctx.fill();
   ctx.restore();
 
-  // Subtle darker apron bevel & bench markers along bottom sideline
-  ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, 0.35)`;
-  ctx.lineWidth = 1.2;
-  ctx.strokeRect(offsetX - apronPadX + 1, offsetY - apronPadY + 1, courtPxW + apronPadX * 2 - 2, courtPxH + apronPadY * 2 - 2);
+  ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, 0.42)`;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
 
-  // Staggered Maple Hardwood Parquet Floor Planks (authentic NBA wood tones!)
+  // 3. Staggered Maple Hardwood Parquet Floor Planks (Clipped to Court Boundary!)
+  ctx.save();
+  traceFtPoly(
+    ctx,
+    proj,
+    [
+      [0, 0],
+      [COURT_W, 0],
+      [COURT_W, COURT_H],
+      [0, COURT_H],
+    ],
+    true,
+  );
+  ctx.clip();
+
   const plankRows = 22;
-  const plankH = courtPxH / plankRows;
+  const ftPerRow = COURT_H / plankRows;
   const mapleTones = ['#d9aa71', '#cf9c61', '#deb37c', '#c89457', '#d4a369'];
   for (let row = 0; row < plankRows; row++) {
-    const y0 = offsetY + row * plankH;
+    const fy0 = row * ftPerRow;
+    const fy1 = (row + 1) * ftPerRow;
     const cols = 7;
-    const colW = courtPxW / cols;
-    const stagger = (row % 2) * (colW * 0.5);
+    const colFt = COURT_W / cols;
+    const stagger = (row % 2) * (colFt * 0.5);
     for (let col = -1; col <= cols; col++) {
-      const bx0 = Math.max(offsetX, offsetX + col * colW + stagger);
-      const bx1 = Math.min(offsetX + courtPxW, offsetX + (col + 1) * colW + stagger);
-      if (bx1 <= bx0) continue;
+      const fx0 = Math.max(0, col * colFt + stagger);
+      const fx1 = Math.min(COURT_W, (col + 1) * colFt + stagger);
+      if (fx1 <= fx0) continue;
       const toneIdx = (row * 3 + col * 5 + 21) % mapleTones.length;
+      traceFtPoly(
+        ctx,
+        proj,
+        [
+          [fx0, fy0],
+          [fx1, fy0],
+          [fx1, fy1],
+          [fx0, fy1],
+        ],
+        true,
+      );
       ctx.fillStyle = mapleTones[toneIdx];
-      ctx.fillRect(bx0, y0, bx1 - bx0 + 0.5, plankH + 0.5);
+      ctx.fill();
     }
-    // Hairline horizontal plank seam
-    ctx.fillStyle = 'rgba(78, 45, 16, 0.14)';
-    ctx.fillRect(offsetX, y0, courtPxW, 0.6);
-  }
-
-  // Polished broadcast arena overhead spotlight pools & subtle specular glare
-  const centerSpot = ctx.createRadialGradient(w / 2, h / 2, courtPxH * 0.06, w / 2, h / 2, courtPxW * 0.62);
-  centerSpot.addColorStop(0, 'rgba(255, 250, 236, 0.16)');
-  centerSpot.addColorStop(0.55, 'rgba(255, 245, 224, 0.04)');
-  centerSpot.addColorStop(1, 'rgba(15, 9, 4, 0.22)');
-  ctx.fillStyle = centerSpot;
-  ctx.fillRect(offsetX, offsetY, courtPxW, courtPxH);
-
-  // Subtle diagonal gloss sheen across hardwood
-  const diagSheen = ctx.createLinearGradient(offsetX, offsetY, offsetX + courtPxW, offsetY + courtPxH);
-  diagSheen.addColorStop(0, 'rgba(255, 255, 255, 0.07)');
-  diagSheen.addColorStop(0.38, 'rgba(255, 255, 255, 0)');
-  diagSheen.addColorStop(0.65, 'rgba(255, 255, 255, 0.05)');
-  diagSheen.addColorStop(1, 'rgba(0, 0, 0, 0.08)');
-  ctx.fillStyle = diagSheen;
-  ctx.fillRect(offsetX, offsetY, courtPxW, courtPxH);
-
-  // Home team painted keys with rich broadcast finish
-  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.62)`;
-  ctx.fillRect(sx(0), sy(17), sLen(19), sLen(16));
-  ctx.fillRect(sx(COURT_W - 19), sy(17), sLen(19), sLen(16));
-
-  // Secondary accent inner lane border stripes
-  ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.24)`;
-  ctx.fillRect(sx(0), sy(17), sLen(19), Math.max(1.8, sLen(0.65)));
-  ctx.fillRect(sx(0), sy(33) - Math.max(1.8, sLen(0.65)), sLen(19), Math.max(1.8, sLen(0.65)));
-  ctx.fillRect(sx(COURT_W - 19), sy(17), sLen(19), Math.max(1.8, sLen(0.65)));
-  ctx.fillRect(sx(COURT_W - 19), sy(33) - Math.max(1.8, sLen(0.65)), sLen(19), Math.max(1.8, sLen(0.65)));
-
-  // Center-Court Official NBA Logo (painted cleanly onto hardwood) or Monogram fallback
-  if (centerLogoImg && centerLogoImg.complete && centerLogoImg.naturalWidth > 0) {
-    ctx.save();
-    ctx.globalAlpha = 0.82;
-    const logoSize = sLen(14.5);
-    ctx.drawImage(centerLogoImg, sx(47) - logoSize / 2, sy(25) - logoSize / 2, logoSize, logoSize);
-    ctx.restore();
-  } else {
+    // Hairline horizontal wood seam
+    const pL = proj.project(0, fy0);
+    const pR = proj.project(COURT_W, fy0);
     ctx.beginPath();
-    ctx.arc(sx(47), sy(25), sLen(6.6), 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.24)`;
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(sx(47), sy(25), sLen(5.9), 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.56)`;
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-    ctx.font = `800 ${Math.max(12, Math.round(sLen(6.6)))}px "Barlow Condensed", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(homeTeam.abbrev, sx(47), sy(25) + 0.5);
-  }
-
-  // Flush 1:1 NBA court markings
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-  ctx.lineWidth = Math.max(1.25, pxPerFt * 0.22);
-
-  ctx.strokeRect(offsetX, offsetY, courtPxW, courtPxH);
-  ctx.beginPath();
-  ctx.moveTo(sx(47), offsetY);
-  ctx.lineTo(sx(47), offsetY + courtPxH);
-  ctx.stroke();
-
-  // Center circles (outer 6ft + inner 2ft tip circle)
-  ctx.beginPath();
-  ctx.arc(sx(47), sy(25), sLen(6), 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(sx(47), sy(25), sLen(2), 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-
-  // Painted keys + authentic NBA lane hash blocks
-  ctx.strokeRect(sx(0), sy(17), sLen(19), sLen(16));
-  ctx.strokeRect(sx(COURT_W - 19), sy(17), sLen(19), sLen(16));
-  const laneTicks = [7, 8, 11, 14];
-  for (const ft of laneTicks) {
-    const tickLen = sLen(0.9);
-    ctx.beginPath();
-    // Left key top & bottom
-    ctx.moveTo(sx(ft), sy(17));
-    ctx.lineTo(sx(ft), sy(17) - tickLen);
-    ctx.moveTo(sx(ft), sy(33));
-    ctx.lineTo(sx(ft), sy(33) + tickLen);
-    // Right key top & bottom
-    ctx.moveTo(sx(COURT_W - ft), sy(17));
-    ctx.lineTo(sx(COURT_W - ft), sy(17) - tickLen);
-    ctx.moveTo(sx(COURT_W - ft), sy(33));
-    ctx.lineTo(sx(COURT_W - ft), sy(33) + tickLen);
+    ctx.moveTo(pL.x, pL.y);
+    ctx.lineTo(pR.x, pR.y);
+    ctx.strokeStyle = 'rgba(78, 45, 16, 0.14)';
+    ctx.lineWidth = 0.65;
     ctx.stroke();
   }
 
-  // Free throw solid outer & dashed inner semicircles
-  ctx.beginPath();
-  ctx.arc(sx(19), sy(25), sLen(6), -Math.PI / 2, Math.PI / 2);
+  // Polished broadcast arena overhead glare & reflection sheen
+  const midPt = proj.project(47, 25);
+  const centerSpot = ctx.createRadialGradient(midPt.x, midPt.y, proj.courtPxH * 0.08, midPt.x, midPt.y, proj.courtPxW * 0.6);
+  centerSpot.addColorStop(0, 'rgba(255, 250, 236, 0.2)');
+  centerSpot.addColorStop(0.55, 'rgba(255, 245, 224, 0.04)');
+  centerSpot.addColorStop(1, 'rgba(12, 8, 4, 0.24)');
+  ctx.fillStyle = centerSpot;
+  ctx.fillRect(0, 0, w, h);
+
+  // 4. Painted Keys + Secondary Lane Accent Stripes
+  const drawKeyFill = (x0: number, x1: number) => {
+    traceFtPoly(
+      ctx,
+      proj,
+      [
+        [x0, 17],
+        [x1, 17],
+        [x1, 33],
+        [x0, 33],
+      ],
+      true,
+    );
+    ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.66)`;
+    ctx.fill();
+
+    // Inner secondary trim stripes
+    for (const [sy0, sy1] of [
+      [17, 17.75],
+      [32.25, 33],
+    ]) {
+      traceFtPoly(
+        ctx,
+        proj,
+        [
+          [x0, sy0],
+          [x1, sy0],
+          [x1, sy1],
+          [x0, sy1],
+        ],
+        true,
+      );
+      ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.28)`;
+      ctx.fill();
+    }
+  };
+  drawKeyFill(0, 19);
+  drawKeyFill(COURT_W - 19, COURT_W);
+
+  // 5. Center-Court Official NBA Logo (foreshortened cleanly in 2.5D!)
+  if (centerLogoImg && centerLogoImg.complete && centerLogoImg.naturalWidth > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.84;
+    const pC = proj.project(47, 25);
+    const pR = proj.project(47 + 7.2, 25);
+    const pB = proj.project(47, 25 + 7.2);
+    const radX = Math.abs(pR.x - pC.x);
+    const radY = Math.abs(pB.y - pC.y);
+    ctx.drawImage(centerLogoImg, pC.x - radX, pC.y - radY, radX * 2, radY * 2);
+    ctx.restore();
+  } else {
+    traceFtArc(ctx, proj, 47, 25, 6.4, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.56)`;
+    ctx.fill();
+    const pC = proj.project(47, 25);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.font = `800 ${Math.max(12, Math.round(pxPerFt * 6.0))}px "Barlow Condensed", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(homeTeam.abbrev, pC.x, pC.y);
+  }
+
+  // 6. Crisp NBA Court Markings (Projected!)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.lineWidth = Math.max(1.25, pxPerFt * 0.21);
+
+  // Outer Boundary
+  traceFtPoly(
+    ctx,
+    proj,
+    [
+      [0, 0],
+      [COURT_W, 0],
+      [COURT_W, COURT_H],
+      [0, COURT_H],
+    ],
+    true,
+  );
   ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(sx(COURT_W - 19), sy(25), sLen(6), Math.PI / 2, (Math.PI * 3) / 2);
+
+  // Half-Court Line
+  traceFtPoly(ctx, proj, [
+    [47, 0],
+    [47, COURT_H],
+  ]);
+  ctx.stroke();
+
+  // Center Circles
+  traceFtArc(ctx, proj, 47, 25, 6, 0, Math.PI * 2, 36);
+  ctx.stroke();
+  traceFtArc(ctx, proj, 47, 25, 2, 0, Math.PI * 2, 24);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+
+  // Painted Key Borders + Authentic NBA Lane Hash Blocks
+  for (const [x0, x1] of [
+    [0, 19],
+    [COURT_W - 19, COURT_W],
+  ]) {
+    traceFtPoly(
+      ctx,
+      proj,
+      [
+        [x0, 17],
+        [x1, 17],
+        [x1, 33],
+        [x0, 33],
+      ],
+      true,
+    );
+    ctx.stroke();
+  }
+  for (const ft of [7, 8, 11, 14]) {
+    for (const [bx, by1, by2] of [
+      [ft, 17, 16.1],
+      [ft, 33, 33.9],
+      [COURT_W - ft, 17, 16.1],
+      [COURT_W - ft, 33, 33.9],
+    ]) {
+      traceFtPoly(ctx, proj, [
+        [bx, by1],
+        [bx, by2],
+      ]);
+      ctx.stroke();
+    }
+  }
+
+  // Free Throw Outer Solid & Inner Dashed Semicircles
+  traceFtArc(ctx, proj, 19, 25, 6, -Math.PI / 2, Math.PI / 2, 24);
+  ctx.stroke();
+  traceFtArc(ctx, proj, COURT_W - 19, 25, 6, Math.PI / 2, (Math.PI * 3) / 2, 24);
   ctx.stroke();
 
   ctx.save();
-  ctx.setLineDash([Math.max(3, sLen(0.8)), Math.max(2.5, sLen(0.7))]);
-  ctx.beginPath();
-  ctx.arc(sx(19), sy(25), sLen(6), Math.PI / 2, (Math.PI * 3) / 2);
+  ctx.setLineDash([4, 3.5]);
+  traceFtArc(ctx, proj, 19, 25, 6, Math.PI / 2, (Math.PI * 3) / 2, 20);
   ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(sx(COURT_W - 19), sy(25), sLen(6), -Math.PI / 2, Math.PI / 2);
+  traceFtArc(ctx, proj, COURT_W - 19, 25, 6, -Math.PI / 2, Math.PI / 2, 20);
   ctx.stroke();
   ctx.restore();
 
-  // Restricted area arcs
-  ctx.beginPath();
-  ctx.arc(sx(LEFT_HOOP.x), sy(LEFT_HOOP.y), sLen(4), -Math.PI / 2, Math.PI / 2);
+  // Restricted Area Arcs
+  traceFtArc(ctx, proj, LEFT_HOOP.x, LEFT_HOOP.y, 4, -Math.PI / 2, Math.PI / 2, 18);
   ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(sx(RIGHT_HOOP.x), sy(RIGHT_HOOP.y), sLen(4), Math.PI / 2, (Math.PI * 3) / 2);
+  traceFtArc(ctx, proj, RIGHT_HOOP.x, RIGHT_HOOP.y, 4, Math.PI / 2, (Math.PI * 3) / 2, 18);
   ctx.stroke();
 
-  // Coaching box hash marks along sidelines
-  ctx.beginPath();
-  ctx.moveTo(sx(28), offsetY);
-  ctx.lineTo(sx(28), offsetY + sLen(1.8));
-  ctx.moveTo(sx(COURT_W - 28), offsetY);
-  ctx.lineTo(sx(COURT_W - 28), offsetY + sLen(1.8));
-  ctx.moveTo(sx(28), offsetY + courtPxH);
-  ctx.lineTo(sx(28), offsetY + courtPxH - sLen(1.8));
-  ctx.moveTo(sx(COURT_W - 28), offsetY + courtPxH);
-  ctx.lineTo(sx(COURT_W - 28), offsetY + courtPxH - sLen(1.8));
-  ctx.stroke();
-
-  // Exact tangent NBA 3-point lines
+  // Exact Tangent NBA 3-Point Lines
   const drawThreePoint = (isLeft: boolean) => {
     const hoopX = isLeft ? LEFT_HOOP.x : RIGHT_HOOP.x;
     const cornerEndX = isLeft ? LEFT_HOOP.x + THREE_PT_DX_FT : RIGHT_HOOP.x - THREE_PT_DX_FT;
     const startX = isLeft ? 0 : COURT_W;
-    ctx.beginPath();
-    ctx.moveTo(sx(startX), sy(CORNER_Y_FT));
-    ctx.lineTo(sx(cornerEndX), sy(CORNER_Y_FT));
-    ctx.moveTo(sx(startX), sy(COURT_H - CORNER_Y_FT));
-    ctx.lineTo(sx(cornerEndX), sy(COURT_H - CORNER_Y_FT));
+    traceFtPoly(ctx, proj, [
+      [startX, CORNER_Y_FT],
+      [cornerEndX, CORNER_Y_FT],
+    ]);
     ctx.stroke();
-
-    ctx.beginPath();
-    if (isLeft) ctx.arc(sx(hoopX), sy(25), sLen(THREE_PT_RADIUS_FT), -THREE_PT_ANGLE, THREE_PT_ANGLE);
-    else ctx.arc(sx(hoopX), sy(25), sLen(THREE_PT_RADIUS_FT), Math.PI - THREE_PT_ANGLE, Math.PI + THREE_PT_ANGLE);
+    traceFtPoly(ctx, proj, [
+      [startX, COURT_H - CORNER_Y_FT],
+      [cornerEndX, COURT_H - CORNER_Y_FT],
+    ]);
+    ctx.stroke();
+    if (isLeft) traceFtArc(ctx, proj, hoopX, 25, THREE_PT_RADIUS_FT, -THREE_PT_ANGLE, THREE_PT_ANGLE, 36);
+    else traceFtArc(ctx, proj, hoopX, 25, THREE_PT_RADIUS_FT, Math.PI - THREE_PT_ANGLE, Math.PI + THREE_PT_ANGLE, 36);
     ctx.stroke();
   };
   drawThreePoint(true);
   drawThreePoint(false);
 
-  // Backboards, Support Stanchions & Orange Rims with White Net Highlight
-  ctx.strokeStyle = 'rgba(226, 232, 240, 0.96)';
-  ctx.lineWidth = Math.max(2.2, pxPerFt * 0.36);
-  ctx.beginPath();
-  ctx.moveTo(sx(4), sy(22));
-  ctx.lineTo(sx(4), sy(28));
-  ctx.moveTo(sx(COURT_W - 4), sy(22));
-  ctx.lineTo(sx(COURT_W - 4), sy(28));
-  ctx.stroke();
+  ctx.restore(); // End court clip
 
-  // Rim net subtle fill + bright orange rim
-  for (const hp of [LEFT_HOOP, RIGHT_HOOP]) {
-    ctx.beginPath();
-    ctx.arc(sx(hp.x), sy(hp.y), sLen(1.15), 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.fill();
-    ctx.strokeStyle = '#f97316';
-    ctx.lineWidth = Math.max(1.9, pxPerFt * 0.3);
-    ctx.stroke();
+  // 7. Classic 2D Flat Backboards & Rims (in 2.5D mode, raised 3D hoops are drawn in dynamic layer for true Z-depth!)
+  if (mode === 'top2d') {
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.96)';
+    ctx.lineWidth = Math.max(2.2, pxPerFt * 0.36);
+    for (const bx of [4, COURT_W - 4]) {
+      traceFtPoly(ctx, proj, [
+        [bx, 22],
+        [bx, 28],
+      ]);
+      ctx.stroke();
+    }
+    for (const hp of [LEFT_HOOP, RIGHT_HOOP]) {
+      const p = proj.project(hp.x, hp.y);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 1.15 * pxPerFt, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = Math.max(1.9, pxPerFt * 0.3);
+      ctx.stroke();
+    }
   }
 }
 
 /** Draws a fading basketball playbook wavy dribble line (〰〰) or smooth solid cut line (───➤) */
-function drawPlaybookTrail(
-  ctx: CanvasRenderingContext2D,
-  trail: TrailSample[],
-  sx: (x: number) => number,
-  sy: (y: number) => number,
-  pxPerFt: number,
-) {
+function drawPlaybookTrail(ctx: CanvasRenderingContext2D, trail: TrailSample[], proj: CourtProjection) {
   if (trail.length < 2) return;
   const maxAge = 1.45;
 
   for (let i = 1; i < trail.length; i++) {
     const a = trail[i - 1];
     const b = trail[i];
-    const alpha = Math.max(0, 1 - b.age / maxAge) * 0.72;
+    const alpha = Math.max(0, 1 - b.age / maxAge) * 0.7;
     if (alpha <= 0.03) continue;
 
-    const x1 = sx(a.x);
-    const y1 = sy(a.y);
-    const x2 = sx(b.x);
-    const y2 = sy(b.y);
-
+    const p1 = proj.project(a.x, a.y);
+    const p2 = proj.project(b.x, b.y);
     ctx.strokeStyle =
       b.kind === 'dribble' ? `rgba(255, 232, 138, ${alpha})` : `rgba(255, 255, 255, ${alpha * 0.85})`;
-    ctx.lineWidth = b.kind === 'dribble' ? Math.max(1.4, pxPerFt * 0.24) : Math.max(1.2, pxPerFt * 0.2);
+    ctx.lineWidth = b.kind === 'dribble' ? 1.7 : 1.45;
     ctx.lineCap = 'round';
 
     if (b.kind === 'dribble') {
-      // Iconic basketball playbook wavy/zigzag dribble stroke (〰〰)
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const segLen = Math.hypot(dx, dy);
-      if (segLen < 0.5) continue;
-      const nx = -dy / segLen;
-      const ny = dx / segLen;
-      const amp = Math.max(2.0, pxPerFt * 0.42);
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.8) continue;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const waveAmp = Math.min(3.0, proj.pxPerFt * 0.36);
       const sign = i % 2 === 0 ? 1 : -1;
-      const mx = (x1 + x2) / 2 + nx * amp * sign;
-      const my = (y1 + y2) / 2 + ny * amp * sign;
+      const mx = (p1.x + p2.x) / 2 + nx * waveAmp * sign;
+      const my = (p1.y + p2.y) / 2 + ny * waveAmp * sign;
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.quadraticCurveTo(mx, my, x2, y2);
+      ctx.moveTo(p1.x, p1.y);
+      ctx.quadraticCurveTo(mx, my, p2.x, p2.y);
       ctx.stroke();
     } else {
-      // Smooth solid off-ball cut trail (───)
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
       ctx.stroke();
     }
   }
@@ -369,33 +626,499 @@ function drawArrowHead(
   size: number,
   color: string,
 ) {
-  const angle = Math.atan2(toY - fromY, toX - fromX);
+  const ang = Math.atan2(toY - fromY, toX - fromX);
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(toX, toY);
-  ctx.lineTo(toX - size * Math.cos(angle - Math.PI / 6), toY - size * Math.sin(angle - Math.PI / 6));
-  ctx.lineTo(toX - size * Math.cos(angle + Math.PI / 6), toY - size * Math.sin(angle + Math.PI / 6));
+  ctx.lineTo(toX - size * Math.cos(ang - 0.42), toY - size * Math.sin(ang - 0.42));
+  ctx.lineTo(toX - size * Math.cos(ang + 0.42), toY - size * Math.sin(ang + 0.42));
   ctx.closePath();
   ctx.fill();
 }
 
+/** Draws animated upper-bowl crowd + live digital LED sideline boards in 2.5D TV mode */
+function drawCrowdAndLedBoards(
+  ctx: CanvasRenderingContext2D,
+  proj: CourtProjection,
+  homeTeam: Team,
+  frame: CourtFrame,
+  timeSec: number,
+  momentum: number,
+) {
+  const { w, ledTopY, ledH } = proj;
+  const [hr, hg, hb] = hexToRgb(homeTeam.primaryColor);
+  const [sr, sg, sb] = hexToRgb(homeTeam.secondaryColor || '#facc15');
+
+  const isBigEvent =
+    frame.hoopEffect?.kind === 'swish' ||
+    Boolean(frame.blockBurst) ||
+    Math.abs(momentum) >= 48 ||
+    Boolean(frame.calloutText);
+
+  // 1. Animated Spectator Crowd in Upper Bowl (deterministic positions, zero flicker!)
+  const rows = 4;
+  const cols = Math.max(26, Math.floor(w / 18));
+  for (let r = 0; r < rows; r++) {
+    const baseY = (ledTopY * (r + 0.55)) / rows;
+    const personR = 2.6 + r * 0.45;
+    for (let c = 0; c < cols; c++) {
+      const seed = (r * 97 + c * 31 + 13) % 100;
+      if (seed < 14) continue; // subtle empty aisle seats
+      const px = ((c + 0.5 + ((seed % 7) - 3) * 0.06) * w) / cols;
+      const bounce = isBigEvent
+        ? Math.abs(Math.sin(timeSec * 9.5 + seed * 0.7)) * (2.6 + r * 0.5)
+        : Math.sin(timeSec * 1.8 + seed) * 0.4;
+      const py = baseY - bounce;
+
+      // Occasional home-team jersey pops among dark arena crowd
+      const wearsHome = seed > 78;
+      const wearsGold = seed === 76 || seed === 77;
+      ctx.fillStyle = wearsHome
+        ? `rgba(${hr}, ${hg}, ${hb}, 0.78)`
+        : wearsGold
+          ? `rgba(${sr}, ${sg}, ${sb}, 0.65)`
+          : `rgba(${32 + (seed % 26)}, ${40 + (seed % 24)}, ${58 + (seed % 28)}, 0.82)`;
+      // Shoulders
+      ctx.beginPath();
+      ctx.ellipse(px, py + personR * 1.15, personR * 1.35, personR * 0.85, 0, Math.PI, 0);
+      ctx.fill();
+      // Head
+      ctx.fillStyle = wearsHome ? 'rgba(218, 175, 140, 0.78)' : 'rgba(148, 130, 118, 0.52)';
+      ctx.beginPath();
+      ctx.arc(px, py, personR * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 2. Live Digital LED Sideline Marquee Boards (just behind far sideline!)
+  const ledLeft = w / 2 - proj.topHalfW * 1.03;
+  const ledW = proj.topHalfW * 2.06;
+
+  // Bezel casing
+  ctx.fillStyle = '#070a10';
+  ctx.fillRect(ledLeft - 2, ledTopY - 1, ledW + 4, ledH + 2);
+
+  // Determine active LED broadcast theme
+  let ledBgA = `rgba(${hr}, ${hg}, ${hb}, 0.88)`;
+  let ledBgB = '#111827';
+  let ledText = `${homeTeam.fullName.toUpperCase()} ARENA   •   NBA CANLI YAYIN   •   ${frame.playLabel.toUpperCase()}   •   ${DEFENSE_LABELS[frame.defenseScheme].toUpperCase()}`;
+  let ledTextColor = '#f8fafc';
+
+  if (frame.blockBurst) {
+    ledBgA = '#b91c1c';
+    ledBgB = '#450a0a';
+    ledText = '🖐️  REJECTED!  •  DEV BLOK!  •  SAVUNMA DUVARI!  🖐️';
+    ledTextColor = '#fef08a';
+  } else if (frame.hoopEffect?.kind === 'swish') {
+    ledBgA = '#ea580c';
+    ledBgB = '#9a3412';
+    ledText = frame.calloutText
+      ? `🔥  ${frame.calloutText}  •  ${homeTeam.abbrev} ARENA  •  ${frame.calloutText}  🔥`
+      : '🔥  SWISH!  •  ISABETLİ ŞUT!  •  NBA CANLI YAYIN  🔥';
+    ledTextColor = '#fef08a';
+  } else if (frame.calloutText) {
+    ledBgA = '#1d4ed8';
+    ledBgB = '#0f172a';
+    ledText = `⚡  ${frame.calloutText}  •  ${frame.playLabel.toUpperCase()}  ⚡`;
+    ledTextColor = '#fde047';
+  }
+
+  const ledGrad = ctx.createLinearGradient(ledLeft, ledTopY, ledLeft + ledW, ledTopY);
+  ledGrad.addColorStop(0, ledBgB);
+  ledGrad.addColorStop(0.25, ledBgA);
+  ledGrad.addColorStop(0.75, ledBgA);
+  ledGrad.addColorStop(1, ledBgB);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ledLeft, ledTopY, ledW, ledH);
+  ctx.clip();
+  ctx.fillStyle = ledGrad;
+  ctx.fillRect(ledLeft, ledTopY, ledW, ledH);
+
+  // Subtle LED pixel scanlines
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+  for (let sy = ledTopY; sy < ledTopY + ledH; sy += 3) {
+    ctx.fillRect(ledLeft, sy, ledW, 1);
+  }
+
+  // Scrolling crisp LED text
+  ctx.font = `800 ${Math.max(9.5, Math.round(ledH * 0.6))}px "Barlow Condensed", sans-serif`;
+  ctx.fillStyle = ledTextColor;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const repeated = `${ledText}        ★        ${ledText}        ★        `;
+  const textW = ctx.measureText(`${ledText}        ★        `).width;
+  const scrollX = (timeSec * 42) % Math.max(1, textW);
+  ctx.fillText(repeated, ledLeft - scrollX, ledTopY + ledH / 2 + 0.5);
+  ctx.restore();
+
+  // Top & bottom LED glow trim
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(ledLeft, ledTopY, ledW, ledH);
+}
+
+/** Draws a 3D rising NBA stanchion, glass backboard, rim & animated swishing net in 2.5D TV mode */
+function draw3dHoopAssembly(
+  ctx: CanvasRenderingContext2D,
+  proj: CourtProjection,
+  side: 'left' | 'right',
+  hoopEffect: CourtFrame['hoopEffect'],
+) {
+  const isLeft = side === 'left';
+  const hoopFt = isLeft ? LEFT_HOOP : RIGHT_HOOP;
+  const baseFtX = isLeft ? -1.4 : COURT_W + 1.4;
+  const boardFtX = isLeft ? 4.0 : COURT_W - 4.0;
+  const dir = isLeft ? 1 : -1;
+
+  const baseFloor = proj.project(baseFtX, 25, 0);
+  const poleTop = proj.project(baseFtX, 25, 11.2);
+  const boardCenter = proj.project(boardFtX, 25, 10.6);
+  const rimPos = proj.project(hoopFt.x, hoopFt.y, 9.6);
+  const s = rimPos.scale;
+
+  // Stanchion base padding on apron
+  ctx.fillStyle = '#0f172a';
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(baseFloor.x - 5 * s, baseFloor.y - 4 * s, 10 * s, 7 * s, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Dark steel vertical pole & angled boom arm
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = Math.max(3, 4.2 * s);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(baseFloor.x, baseFloor.y);
+  ctx.lineTo(poleTop.x, poleTop.y);
+  ctx.lineTo(boardCenter.x, boardCenter.y);
+  ctx.stroke();
+
+  // Specular highlight along stanchion
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(baseFloor.x - 1, baseFloor.y);
+  ctx.lineTo(poleTop.x - 1, poleTop.y);
+  ctx.lineTo(boardCenter.x, boardCenter.y - 1);
+  ctx.stroke();
+
+  // Translucent 3D Glass Backboard (angled slightly to match broadcast perspective!)
+  const bw = 4.2 * s;
+  const bh = 16.5 * s;
+  const skewY = 5.5 * s;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(boardCenter.x - dir * bw, boardCenter.y - bh * 0.55 - skewY * 0.5);
+  ctx.lineTo(boardCenter.x + dir * bw, boardCenter.y - bh * 0.55 + skewY * 0.5);
+  ctx.lineTo(boardCenter.x + dir * bw, boardCenter.y + bh * 0.45 + skewY * 0.5);
+  ctx.lineTo(boardCenter.x - dir * bw, boardCenter.y + bh * 0.45 - skewY * 0.5);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(226, 240, 255, 0.24)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Red/White inner shooter's square
+  ctx.strokeStyle = 'rgba(249, 115, 22, 0.85)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(boardCenter.x - 2.2 * s, boardCenter.y - 2.2 * s, 4.4 * s, 5.2 * s);
+  ctx.restore();
+
+  // Animated Braided White Net (physically whips on swish!)
+  const isSwishing =
+    hoopEffect &&
+    hoopEffect.kind === 'swish' &&
+    ((hoopEffect.side === 'home' && !isLeft) || (hoopEffect.side === 'away' && isLeft));
+  const whip = isSwishing ? Math.sin(hoopEffect.progress * Math.PI * 3) * 5.2 * (1 - hoopEffect.progress) : 0;
+
+  const rimRx = Math.max(4.5, proj.pxPerFt * 1.05 * s);
+  const rimRy = rimRx * 0.44;
+  const netH = Math.max(7, proj.pxPerFt * 1.45 * s);
+
+  ctx.save();
+  ctx.strokeStyle = isSwishing ? 'rgba(254, 240, 138, 0.92)' : 'rgba(241, 245, 249, 0.78)';
+  ctx.lineWidth = 1.05;
+  ctx.beginPath();
+  // Outer net tapered sides + cross-mesh
+  ctx.moveTo(rimPos.x - rimRx * 0.9, rimPos.y);
+  ctx.quadraticCurveTo(rimPos.x - rimRx * 0.55 + whip * 0.6, rimPos.y + netH * 0.6, rimPos.x - rimRx * 0.45 + whip, rimPos.y + netH);
+  ctx.moveTo(rimPos.x + rimRx * 0.9, rimPos.y);
+  ctx.quadraticCurveTo(rimPos.x + rimRx * 0.55 + whip * 0.6, rimPos.y + netH * 0.6, rimPos.x + rimRx * 0.45 + whip, rimPos.y + netH);
+  ctx.moveTo(rimPos.x - rimRx * 0.45 + whip, rimPos.y + netH);
+  ctx.lineTo(rimPos.x + rimRx * 0.45 + whip, rimPos.y + netH);
+  // Diagonal mesh lines
+  ctx.moveTo(rimPos.x - rimRx * 0.5, rimPos.y + rimRy * 0.5);
+  ctx.lineTo(rimPos.x + rimRx * 0.35 + whip * 0.8, rimPos.y + netH * 0.85);
+  ctx.moveTo(rimPos.x + rimRx * 0.5, rimPos.y + rimRy * 0.5);
+  ctx.lineTo(rimPos.x - rimRx * 0.35 + whip * 0.8, rimPos.y + netH * 0.85);
+  ctx.stroke();
+  ctx.restore();
+
+  // Bright 3D Orange Rim Ellipse
+  ctx.beginPath();
+  ctx.ellipse(rimPos.x, rimPos.y, rimRx, rimRy, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = '#ff6a00';
+  ctx.lineWidth = Math.max(1.9, 2.2 * s);
+  ctx.stroke();
+}
+
+/** Draws an Animated Stylized 2.5D Basketball Athlete (NO BEADS!) scaled by real heightIn & perspective! */
+function drawStylizedPlayer25D(
+  ctx: CanvasRenderingContext2D,
+  d: CourtDot,
+  proj: CourtProjection,
+  jerseyFill: string,
+  trimColor: string,
+  isOffense: boolean,
+  heightIn: number,
+  timeSec: number,
+  isJumping: boolean,
+) {
+  const floor = proj.project(d.x, d.y, 0);
+  // Real NBA height scaling: 72" (6'0") -> 0.90x, 79" (6'7") -> 1.00x, 88" (7'4" Wemby!) -> 1.15x!
+  const heightMult = Math.max(0.88, Math.min(1.18, 0.88 + ((heightIn - 71) / 17) * 0.28));
+  const unit = Math.max(8.5, proj.pxPerFt * 1.48) * floor.scale * heightMult;
+
+  const moveSpeed = Math.hypot(d.vx, d.vy);
+  const hash = hashId(d.playerId);
+  const skin = SKIN_TONES[hash % SKIN_TONES.length];
+  const hair = HAIR_TONES[(hash >> 3) % HAIR_TONES.length];
+
+  // Smooth jump elevation when shooting/dunking/blocking
+  const jumpLift = isJumping ? unit * 0.62 : 0;
+  const stridePhase = timeSec * (6.5 + Math.min(8, moveSpeed * 0.65)) + (hash % 17);
+  const isMoving = moveSpeed > 0.6;
+  const legSwing = isMoving && !isJumping ? Math.sin(stridePhase) * unit * 0.24 : 0;
+  const bob = isMoving && !isJumping ? Math.abs(Math.cos(stridePhase)) * unit * 0.08 : 0;
+  const crouch = !isOffense && !isJumping ? unit * 0.1 : 0;
+
+  const px = floor.x;
+  const py = floor.y;
+
+  // 1. Active Ball-Handler Floor Spotlight Halo
+  if (d.hasBall) {
+    const spot = ctx.createRadialGradient(px, py, unit * 0.2, px, py, unit * 1.65);
+    spot.addColorStop(0, 'rgba(255, 245, 210, 0.36)');
+    spot.addColorStop(1, 'rgba(255, 245, 210, 0)');
+    ctx.fillStyle = spot;
+    ctx.beginPath();
+    ctx.ellipse(px, py, unit * 1.65, unit * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 2. Grounded Drop Shadow (shrinks slightly when jumping!)
+  const shScale = isJumping ? 0.72 : 1.0;
+  ctx.beginPath();
+  ctx.ellipse(px, py + 1, unit * 0.56 * shScale, unit * 0.22 * shScale, 0, 0, Math.PI * 2);
+  ctx.fillStyle = isJumping ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.38)';
+  ctx.fill();
+
+  // 3. Status Floor Rings (Double-Team Trap / Hot Hand / Ball-Handler Ring)
+  if (d.isDoubleTeamed) {
+    ctx.save();
+    ctx.setLineDash([3.5, 3]);
+    ctx.beginPath();
+    ctx.ellipse(px, py + 1, unit * 0.92, unit * 0.38, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+    ctx.restore();
+  } else if (d.hotCold === 'hot') {
+    ctx.beginPath();
+    ctx.ellipse(px, py + 1, unit * 0.82, unit * 0.34, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.92)';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  } else if (d.hasBall) {
+    ctx.beginPath();
+    ctx.ellipse(px, py + 1, unit * 0.76, unit * 0.3, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+
+  // Vertical anchor for athlete's feet
+  const footY = py - jumpLift - bob;
+  const hipY = footY - unit * 0.88 + crouch;
+  const shoulderY = hipY - unit * 0.92;
+  const headY = shoulderY - unit * 0.36;
+  const facing = d.vx >= 0 ? 1 : -1;
+
+  // 4. Animated Legs & Basketball Sneakers
+  const leftFootX = px - unit * 0.2 + legSwing;
+  const rightFootX = px + unit * 0.2 - legSwing;
+  const leftFootY = footY - Math.max(0, -legSwing * 0.35);
+  const rightFootY = footY - Math.max(0, legSwing * 0.35);
+
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = skin;
+  ctx.lineWidth = Math.max(2.1, unit * 0.19);
+  ctx.beginPath();
+  ctx.moveTo(px - unit * 0.16, hipY + unit * 0.2);
+  ctx.lineTo(leftFootX, leftFootY - unit * 0.08);
+  ctx.moveTo(px + unit * 0.16, hipY + unit * 0.2);
+  ctx.lineTo(rightFootX, rightFootY - unit * 0.08);
+  ctx.stroke();
+
+  // Crisp NBA Sneakers (white/team-accent)
+  for (const [sx, sy] of [
+    [leftFootX, leftFootY],
+    [rightFootX, rightFootY],
+  ]) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.ellipse(sx + facing * unit * 0.05, sy, unit * 0.17, unit * 0.09, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0b0e13';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  }
+
+  // 5. Basketball Shorts
+  ctx.fillStyle = jerseyFill;
+  ctx.strokeStyle = '#0b0e13';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.roundRect(px - unit * 0.34, hipY - unit * 0.02, unit * 0.68, unit * 0.44, unit * 0.1);
+  ctx.fill();
+  ctx.stroke();
+
+  // 6. Jersey Torso with Side Trim
+  const torsoW = unit * 0.72;
+  const torsoH = unit * 0.92;
+  ctx.fillStyle = jerseyFill;
+  ctx.beginPath();
+  ctx.roundRect(px - torsoW / 2, shoulderY, torsoW, torsoH, [unit * 0.18, unit * 0.18, unit * 0.08, unit * 0.08]);
+  ctx.fill();
+  ctx.strokeStyle = isLightColor(jerseyFill) ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 1.05;
+  ctx.stroke();
+
+  // Side accent trim stripes on jersey
+  ctx.fillStyle = trimColor;
+  ctx.fillRect(px - torsoW / 2 + 1, shoulderY + unit * 0.18, Math.max(1.4, unit * 0.1), torsoH - unit * 0.26);
+  ctx.fillRect(px + torsoW / 2 - Math.max(1.4, unit * 0.1) - 1, shoulderY + unit * 0.18, Math.max(1.4, unit * 0.1), torsoH - unit * 0.26);
+
+  // 7. Pose-Aware Animated Arms!
+  ctx.strokeStyle = skin;
+  ctx.lineWidth = Math.max(1.9, unit * 0.16);
+  ctx.beginPath();
+  if (d.isScreening) {
+    // Solid screen stance: arms braced across chest!
+    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px + torsoW * 0.12, shoulderY + unit * 0.48);
+    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px - torsoW * 0.12, shoulderY + unit * 0.48);
+  } else if (isJumping) {
+    // Jump shot / block: shooting arm raised high!
+    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px - torsoW * 0.65, shoulderY - unit * 0.32);
+    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px + torsoW * 0.22 * facing, headY - unit * 0.56);
+  } else if (d.hasBall) {
+    // Active Dribble pose!
+    const dribblePump = Math.sin(timeSec * 14) * unit * 0.14;
+    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px - torsoW * 0.72, shoulderY + unit * 0.45);
+    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px + torsoW * 0.76 * facing, hipY + unit * 0.05 + dribblePump);
+  } else if (!isOffense) {
+    // Active Defensive Stance: arms wide contesting passing/driving lanes!
+    const contestWave = Math.sin(timeSec * 5 + hash) * unit * 0.1;
+    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px - torsoW * 0.94, shoulderY + unit * 0.12 + contestWave);
+    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px + torsoW * 0.94, shoulderY + unit * 0.12 - contestWave);
+  } else {
+    // Running off-ball arms swinging naturally
+    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px - torsoW * 0.62 - legSwing * 0.4, shoulderY + unit * 0.64);
+    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
+    ctx.lineTo(px + torsoW * 0.62 + legSwing * 0.4, shoulderY + unit * 0.64);
+  }
+  ctx.stroke();
+
+  // 8. Crisp Jersey Number on Torso
+  const numColor = isLightColor(jerseyFill) ? '#0b0e13' : '#ffffff';
+  ctx.fillStyle = numColor;
+  ctx.font = `800 ${Math.max(7.5, Math.round(unit * 0.56))}px "Barlow Condensed", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(d.jersey), px, shoulderY + torsoH * 0.52);
+
+  // 9. Head + Hair Cap + Subtle Headband on Select Stars
+  const headR = unit * 0.31;
+  ctx.beginPath();
+  ctx.arc(px, headY, headR, 0, Math.PI * 2);
+  ctx.fillStyle = skin;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(11, 14, 19, 0.65)';
+  ctx.lineWidth = 0.85;
+  ctx.stroke();
+
+  // Hair cap
+  ctx.beginPath();
+  ctx.arc(px, headY - headR * 0.1, headR * 0.96, Math.PI * 1.05, Math.PI * 1.95);
+  ctx.fillStyle = hair;
+  ctx.fill();
+
+  // Occasional headband for visual personality (~22% of players)
+  if (hash % 5 === 0) {
+    ctx.fillStyle = trimColor;
+    ctx.fillRect(px - headR * 0.92, headY - headR * 0.42, headR * 1.84, Math.max(1.5, headR * 0.3));
+  }
+
+  // 10. Clean Broadcast Name Pill + Live Fatigue Mini-Bar if Energy < 65%
+  const labelY = py + 7.5;
+  const labelText = d.hotCold === 'hot' ? `🔥${d.shortName}` : d.shortName;
+  ctx.font = `600 ${Math.max(7.2, Math.round(unit * 0.56))}px "Inter", sans-serif`;
+  const textW = ctx.measureText(labelText).width;
+  const pillW = textW + 6;
+  const pillH = 10.5;
+
+  ctx.fillStyle = 'rgba(9, 12, 18, 0.8)';
+  ctx.beginPath();
+  ctx.roundRect(px - pillW / 2, labelY - pillH / 2, pillW, pillH, 3.5);
+  ctx.fill();
+
+  ctx.fillStyle = d.hotCold === 'hot' ? '#fdba74' : '#f1f5f9';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(labelText, px, labelY + 0.5);
+
+  if (d.energy < 65) {
+    const barW = Math.max(18, pillW - 4);
+    const barX = px - barW / 2;
+    const barY = labelY + pillH / 2 + 1.5;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(barX, barY, barW, 2.4);
+    ctx.fillStyle = d.energy < 45 ? '#ef4444' : '#facc15';
+    ctx.fillRect(barX, barY, barW * Math.max(0.08, d.energy / 100), 2.4);
+  }
+}
+
 export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(function CourtCanvas(
-  { homeTeam, awayTeam, showTrails },
+  { homeTeam, awayTeam, showTrails, cameraMode, playerHeights, highlight, momentum = 0 },
   ref,
 ) {
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dynamicCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastFrameRef = useRef<CourtFrame | null>(null);
   const showTrailsRef = useRef(showTrails);
+  const cameraModeRef = useRef<CourtCameraMode>(cameraMode);
+  const heightsRef = useRef<Record<string, number>>(playerHeights ?? {});
+  const momentumRef = useRef(momentum);
+  const startTimeRef = useRef(performance.now());
 
-  useEffect(() => {
-    showTrailsRef.current = showTrails;
-    if (lastFrameRef.current) drawDynamic(lastFrameRef.current);
-  }, [showTrails]);
-
-  const awayDotFill =
-    colorDistance(homeTeam.primaryColor, awayTeam.primaryColor) < 115 ? '#f8fafc' : awayTeam.primaryColor;
-  const awayDotStroke = awayDotFill === '#f8fafc' ? awayTeam.primaryColor : '#ffffff';
+  showTrailsRef.current = showTrails;
+  cameraModeRef.current = cameraMode;
+  heightsRef.current = playerHeights ?? {};
+  momentumRef.current = momentum;
 
   const drawDynamic = (frame: CourtFrame) => {
     const canvas = dynamicCanvasRef.current;
@@ -419,96 +1142,100 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
     const h = rect.height;
     ctx.clearRect(0, 0, w, h);
 
-    const { pxPerFt, offsetX, offsetY } = getFullCourtMetrics(w, h);
-    const sx = (ftX: number) => offsetX + ftX * pxPerFt;
-    const sy = (ftY: number) => offsetY + ftY * pxPerFt;
+    const mode = cameraModeRef.current;
+    const proj = createProjection(w, h, mode);
+    const { pxPerFt } = proj;
+    const timeSec = (performance.now() - startTimeRef.current) / 1000;
 
-    // 1. Subtle 2-3 Zone Defense Floor Shields
-    if (frame.zoneAnchors) {
-      const defTeam = frame.offenseSide === 'home' ? awayTeam : homeTeam;
-      const [dr, dg, db] = hexToRgb(defTeam.primaryColor);
-      for (const a of frame.zoneAnchors) {
+    // 0. Live Animated Crowd & Glowing Digital LED Sideline Boards (2.5D TV Mode!)
+    if (mode === 'tv25d') {
+      drawCrowdAndLedBoards(ctx, proj, homeTeam, frame, timeSec, momentumRef.current);
+    }
+
+    // Away contrast jersey fill if two teams share similar primary color
+    const colorClash = colorDistance(homeTeam.primaryColor, awayTeam.primaryColor) < 115;
+    const awayFill = colorClash ? '#f8fafc' : awayTeam.primaryColor;
+    const awayTrim = colorClash ? awayTeam.primaryColor : awayTeam.secondaryColor || '#facc15';
+    const awayStroke = colorClash ? awayTeam.primaryColor : 'rgba(255,255,255,0.92)';
+
+    // 1. 2-3 Zone Coverage Anchors
+    if (frame.zoneAnchors && frame.zoneAnchors.length > 0) {
+      const defColor = frame.offenseSide === 'home' ? awayTeam.primaryColor : homeTeam.primaryColor;
+      const [zr, zg, zb] = hexToRgb(defColor);
+      for (const za of frame.zoneAnchors) {
+        const zp = proj.project(za.x, za.y);
         ctx.beginPath();
-        ctx.arc(sx(a.x), sy(a.y), pxPerFt * 5.2, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${dr}, ${dg}, ${db}, 0.14)`;
+        ctx.ellipse(
+          zp.x,
+          zp.y,
+          pxPerFt * 6.5 * zp.scale,
+          pxPerFt * (mode === 'tv25d' ? 3.5 : 6.5) * zp.scale,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fillStyle = `rgba(${zr}, ${zg}, ${zb}, 0.13)`;
         ctx.fill();
+        ctx.strokeStyle = `rgba(${zr}, ${zg}, ${zb}, 0.34)`;
         ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = `rgba(${dr}, ${dg}, ${db}, 0.35)`;
         ctx.lineWidth = 1.1;
         ctx.stroke();
         ctx.setLineDash([]);
       }
     }
 
-    // 2. Living Playbook Telestrator Trails (〰 Dribble, ─── Cut, - - ➤ Fading Pass Arrows!)
+    // 2. Playbook Movement Trails + Fading Past Pass Arrows
     if (showTrailsRef.current) {
       for (const d of frame.dots) {
-        if (d.trail.length > 1) {
-          drawPlaybookTrail(ctx, d.trail, sx, sy, pxPerFt);
+        if (d.teamSide === frame.offenseSide) {
+          drawPlaybookTrail(ctx, d.trail, proj);
         }
       }
-
       for (const fp of frame.fadingPasses) {
-        const alpha = Math.max(0, 1 - fp.age / 1.15) * 0.78;
+        const alpha = Math.max(0, 1 - fp.age / 1.15) * 0.72;
         if (alpha <= 0.04) continue;
-        const x1 = sx(fp.fromX);
-        const y1 = sy(fp.fromY);
-        const x2 = sx(fp.toX);
-        const y2 = sy(fp.toY);
+        const p1 = proj.project(fp.fromX, fp.fromY);
+        const p2 = proj.project(fp.toX, fp.toY);
         ctx.beginPath();
         ctx.setLineDash([5, 4]);
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
         ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
         ctx.lineWidth = 1.5;
         ctx.stroke();
         ctx.setLineDash([]);
-        drawArrowHead(ctx, x1, y1, x2, y2, Math.max(5.5, pxPerFt * 0.9), `rgba(255, 255, 255, ${alpha})`);
+        drawArrowHead(ctx, p1.x, p1.y, p2.x, p2.y, Math.max(5.5, pxPerFt * 0.85), `rgba(255, 255, 255, ${alpha})`);
       }
     }
 
     // 3. Active Pass Line (- - - ➤)
     if (frame.passLine) {
-      const x1 = sx(frame.passLine.fromX);
-      const y1 = sy(frame.passLine.fromY);
-      const x2 = sx(frame.passLine.toX);
-      const y2 = sy(frame.passLine.toY);
+      const p1 = proj.project(frame.passLine.fromX, frame.passLine.fromY);
+      const p2 = proj.project(frame.passLine.toX, frame.passLine.toY);
       ctx.beginPath();
       ctx.setLineDash([5, 4]);
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
       ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.setLineDash([]);
-      drawArrowHead(ctx, x1, y1, x2, y2, Math.max(6, pxPerFt * 1.0), 'rgba(255, 255, 255, 0.9)');
+      drawArrowHead(ctx, p1.x, p1.y, p2.x, p2.y, Math.max(6, pxPerFt * 0.95), 'rgba(255, 255, 255, 0.92)');
     }
 
-    // 4. Shot Arc Trail
-    if (frame.ball.trail.length > 1 && frame.ball.isShot) {
-      ctx.beginPath();
-      for (let i = 0; i < frame.ball.trail.length; i++) {
-        const pt = frame.ball.trail[i];
-        if (i === 0) ctx.moveTo(sx(pt.x), sy(pt.y));
-        else ctx.lineTo(sx(pt.x), sy(pt.y));
-      }
-      ctx.strokeStyle = 'rgba(255, 130, 20, 0.72)';
+    // 4. Screen Chalkboard Marks (───┤)
+    const allScreens =
+      frame.screenVisuals.length > 0 ? frame.screenVisuals : frame.screenVisual ? [frame.screenVisual] : [];
+    for (const sv of allScreens) {
+      const sp = proj.project(sv.x, sv.y);
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate(sv.angle);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
       ctx.lineWidth = 2.2;
       ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-
-    // 5. Screen "T"-Bar Chalkboard Marks (───┤) — supports double/triple simultaneous screens!
-    const allScreens = frame.screenVisuals.length > 0 ? frame.screenVisuals : frame.screenVisual ? [frame.screenVisual] : [];
-    for (const sv of allScreens) {
-      ctx.save();
-      ctx.translate(sx(sv.x), sy(sv.y));
-      ctx.rotate(sv.angle);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.4;
-      ctx.lineCap = 'round';
-      const barDist = pxPerFt * 2.1;
-      const barHalf = pxPerFt * 1.45;
+      const barDist = pxPerFt * 2.0 * sp.scale;
+      const barHalf = pxPerFt * 1.35 * sp.scale;
       ctx.beginPath();
       ctx.moveTo(barDist, -barHalf);
       ctx.lineTo(barDist, barHalf);
@@ -518,206 +1245,278 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       ctx.restore();
     }
 
-    // 6. Swish / Rim Bounce & Mid-Air Block Burst
-    if (frame.hoopEffect) {
-      const hoop = frame.hoopEffect.side === 'home' ? RIGHT_HOOP : LEFT_HOOP;
-      const p = frame.hoopEffect.progress;
-      ctx.beginPath();
-      ctx.arc(sx(hoop.x), sy(hoop.y), pxPerFt * (1.2 + p * 3.5), 0, Math.PI * 2);
-      ctx.strokeStyle =
-        frame.hoopEffect.kind === 'swish'
-          ? `rgba(250, 204, 21, ${(1 - p) * 0.95})`
-          : `rgba(239, 68, 68, ${(1 - p) * 0.75})`;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
+    // 5. Draw 3D Hoops Behind Players (in 2.5D mode, baseline stanchions sit cleanly at y=25)
+    if (mode === 'tv25d') {
+      draw3dHoopAssembly(ctx, proj, 'left', frame.hoopEffect);
+      draw3dHoopAssembly(ctx, proj, 'right', frame.hoopEffect);
     }
 
-    if (frame.blockBurst) {
-      const { x, y, progress } = frame.blockBurst;
-      const bx = sx(x);
-      const by = sy(y);
-      ctx.beginPath();
-      ctx.arc(bx, by, pxPerFt * (1.1 + progress * 2.8), 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(239, 68, 68, ${(1 - progress) * 0.95})`;
-      ctx.lineWidth = 2.8;
-      ctx.stroke();
-      const ray = pxPerFt * (0.9 + progress * 1.5);
-      ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - progress) * 0.9})`;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(bx - ray, by - ray);
-      ctx.lineTo(bx + ray, by + ray);
-      ctx.moveTo(bx + ray, by - ray);
-      ctx.lineTo(bx - ray, by + ray);
-      ctx.stroke();
-    }
-
-    // 7. Draw all 10 Player Dots (crisp broadcast 3D tokens with ball spotlight & fatigue arc!)
+    // 6. Draw all 10 Players (Stylized Animated Athletes in 2.5D OR Crisp 3D Tokens in Classic 2D!)
+    const sortedDots = mode === 'tv25d' ? [...frame.dots].sort((a, b) => a.y - b.y) : frame.dots;
     const dotR = Math.max(7.2, Math.min(11.8, pxPerFt * 1.56));
-    for (const d of frame.dots) {
-      const px = sx(d.x);
-      const py = sy(d.y);
 
-      // Subtle arena floor spotlight halo under active ball-handler
-      if (d.hasBall) {
-        const spot = ctx.createRadialGradient(px, py, dotR * 0.4, px, py, dotR * 2.5);
-        spot.addColorStop(0, 'rgba(255, 245, 210, 0.34)');
-        spot.addColorStop(1, 'rgba(255, 245, 210, 0)');
-        ctx.fillStyle = spot;
+    // Detect if a shooter or blocker is mid-jump right now
+    const ballInAir = frame.ball.inFlight && frame.ball.isShot;
+
+    for (const d of sortedDots) {
+      const fill = d.teamSide === 'home' ? homeTeam.primaryColor : awayFill;
+      const trim = d.teamSide === 'home' ? homeTeam.secondaryColor || '#facc15' : awayTrim;
+
+      if (mode === 'tv25d') {
+        const isOff = d.teamSide === frame.offenseSide;
+        const nearBallRelease =
+          ballInAir &&
+          frame.ball.trail.length > 0 &&
+          frame.ball.trail.length < 14 &&
+          Math.hypot(d.x - frame.ball.trail[0].x, d.y - frame.ball.trail[0].y) < 3.5;
+        const nearBlock =
+          Boolean(frame.blockBurst) &&
+          Math.hypot(d.x - frame.blockBurst!.x, d.y - frame.blockBurst!.y) < 4.5;
+        const hIn = heightsRef.current[d.playerId] ?? (d.pos === 'C' ? 84 : d.pos === 'PF' ? 81 : d.pos === 'SF' ? 79 : d.pos === 'SG' ? 77 : 75);
+        drawStylizedPlayer25D(ctx, d, proj, fill, trim, isOff, hIn, timeSec, nearBallRelease || nearBlock);
+      } else {
+        // Classic 2D Tactical Token Rendering
+        const p = proj.project(d.x, d.y);
+        const px = p.x;
+        const py = p.y;
+
+        if (d.hasBall) {
+          const spot = ctx.createRadialGradient(px, py, dotR * 0.4, px, py, dotR * 2.5);
+          spot.addColorStop(0, 'rgba(255, 245, 210, 0.34)');
+          spot.addColorStop(1, 'rgba(255, 245, 210, 0)');
+          ctx.fillStyle = spot;
+          ctx.beginPath();
+          ctx.arc(px, py, dotR * 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         ctx.beginPath();
-        ctx.arc(px, py, dotR * 2.5, 0, Math.PI * 2);
+        ctx.ellipse(px, py + dotR * 0.78, dotR * 0.9, dotR * 0.36, 0, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
         ctx.fill();
+
+        if (d.isDoubleTeamed) {
+          ctx.beginPath();
+          ctx.setLineDash([3, 3]);
+          ctx.arc(px, py, dotR + 4.4, 0, Math.PI * 2);
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (d.hotCold === 'hot') {
+          ctx.beginPath();
+          ctx.arc(px, py, dotR + 3.2, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+        } else if (d.hasBall) {
+          ctx.beginPath();
+          ctx.arc(px, py, dotR + 2.6, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        const stroke = d.teamSide === 'home' ? 'rgba(255,255,255,0.92)' : awayStroke;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+
+        const tokGloss = ctx.createRadialGradient(px - dotR * 0.32, py - dotR * 0.36, dotR * 0.08, px, py, dotR);
+        tokGloss.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+        tokGloss.addColorStop(0.55, 'rgba(255, 255, 255, 0.03)');
+        tokGloss.addColorStop(1, 'rgba(0, 0, 0, 0.25)');
+        ctx.fillStyle = tokGloss;
+        ctx.fill();
+
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = stroke;
+        ctx.stroke();
+
+        if (d.energy < 65) {
+          const ratio = Math.max(0.08, Math.min(1, d.energy / 100));
+          ctx.beginPath();
+          ctx.arc(px, py, dotR + 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+          ctx.strokeStyle = d.energy < 45 ? '#ef4444' : '#facc15';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        const numColor = isLightColor(fill) ? '#0b0e13' : '#ffffff';
+        ctx.fillStyle = numColor;
+        ctx.font = `800 ${Math.max(7.5, Math.round(dotR * 0.96))}px "JetBrains Mono", monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(d.jersey), px, py + 0.5);
+
+        const labelY = py + dotR + 6.2;
+        const labelText = d.hotCold === 'hot' ? `🔥${d.shortName}` : d.shortName;
+        ctx.font = `600 ${Math.max(7.2, Math.round(dotR * 0.78))}px "Inter", sans-serif`;
+        const textW = ctx.measureText(labelText).width;
+        const pillW = textW + 6;
+        const pillH = 10.8;
+
+        ctx.fillStyle = 'rgba(9, 12, 18, 0.78)';
+        ctx.beginPath();
+        ctx.roundRect(px - pillW / 2, labelY - pillH / 2, pillW, pillH, 3.5);
+        ctx.fill();
+
+        ctx.fillStyle = d.hotCold === 'hot' ? '#fdba74' : '#f1f5f9';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labelText, px, labelY + 0.5);
       }
-
-      // Grounded drop shadow
-      ctx.beginPath();
-      ctx.ellipse(px, py + dotR * 0.78, dotR * 0.9, dotR * 0.36, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-      ctx.fill();
-
-      // Double-Team Trap Indicator (red dashed alert ring)
-      if (d.isDoubleTeamed) {
-        ctx.beginPath();
-        ctx.setLineDash([3, 3]);
-        ctx.arc(px, py, dotR + 4.4, 0, Math.PI * 2);
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.9;
-        ctx.stroke();
-        ctx.setLineDash([]);
-      } else if (d.hotCold === 'hot') {
-        // Hot Hand orange flame ring 🔥
-        ctx.beginPath();
-        ctx.arc(px, py, dotR + 3.2, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
-        ctx.lineWidth = 1.9;
-        ctx.stroke();
-      } else if (d.hasBall) {
-        ctx.beginPath();
-        ctx.arc(px, py, dotR + 2.6, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-      }
-
-      const fill = d.teamSide === 'home' ? homeTeam.primaryColor : awayDotFill;
-      const stroke = d.teamSide === 'home' ? 'rgba(255,255,255,0.92)' : awayDotStroke;
-
-      ctx.beginPath();
-      ctx.arc(px, py, dotR, 0, Math.PI * 2);
-      ctx.fillStyle = fill;
-      ctx.fill();
-
-      // Subtle 3D token gloss highlight
-      const tokGloss = ctx.createRadialGradient(
-        px - dotR * 0.32,
-        py - dotR * 0.36,
-        dotR * 0.08,
-        px,
-        py,
-        dotR,
-      );
-      tokGloss.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
-      tokGloss.addColorStop(0.55, 'rgba(255, 255, 255, 0.03)');
-      tokGloss.addColorStop(1, 'rgba(0, 0, 0, 0.25)');
-      ctx.fillStyle = tokGloss;
-      ctx.fill();
-
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = stroke;
-      ctx.stroke();
-
-      // Live Fatigue Arc Warning when energy < 65% (spot tired players right on the court!)
-      if (d.energy < 65) {
-        const ratio = Math.max(0.08, Math.min(1, d.energy / 100));
-        ctx.beginPath();
-        ctx.arc(px, py, dotR + 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
-        ctx.strokeStyle = d.energy < 45 ? '#ef4444' : '#facc15';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-      }
-
-      // Jersey number
-      const numColor = isLightColor(fill) ? '#0b0e13' : '#ffffff';
-      ctx.fillStyle = numColor;
-      ctx.font = `800 ${Math.max(7.5, Math.round(dotR * 0.96))}px "JetBrains Mono", monospace`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(d.jersey), px, py + 0.5);
-
-      // Clean surname pill
-      const labelY = py + dotR + 6.2;
-      const labelText = d.hotCold === 'hot' ? `🔥${d.shortName}` : d.shortName;
-      ctx.font = `600 ${Math.max(7.2, Math.round(dotR * 0.78))}px "Inter", sans-serif`;
-      const textW = ctx.measureText(labelText).width;
-      const pillW = textW + 6;
-      const pillH = 10.8;
-
-      ctx.fillStyle = 'rgba(9, 12, 18, 0.78)';
-      ctx.beginPath();
-      ctx.roundRect(px - pillW / 2, labelY - pillH / 2, pillW, pillH, 3.5);
-      ctx.fill();
-
-      ctx.fillStyle = d.hotCold === 'hot' ? '#fdba74' : '#f1f5f9';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(labelText, px, labelY + 0.5);
     }
 
-    // 8. 3D Shaded Broadcast Basketball with dynamic flight shadow & seams
-    const bx = sx(frame.ball.x);
-    const by = sy(frame.ball.y);
-    const zLift = Math.max(0, frame.ball.z);
-    const ballR = Math.max(4.5, dotR * 0.53) * (1 + Math.min(18, zLift) * 0.028);
+    // 7. Shot Arc Trail (Rises cleanly in 3D space in 2.5D mode!)
+    if (frame.ball.trail.length > 1 && frame.ball.isShot) {
+      ctx.beginPath();
+      const len = frame.ball.trail.length;
+      for (let i = 0; i < len; i++) {
+        const pt = frame.ball.trail[i];
+        const frac = i / Math.max(1, len - 1);
+        const arcZ = mode === 'tv25d' ? 6.5 + Math.sin(frac * Math.PI) * 8.5 : 0;
+        const p = proj.project(pt.x, pt.y, arcZ);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.strokeStyle = 'rgba(255, 145, 36, 0.76)';
+      ctx.lineWidth = 2.3;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
 
+    // 8. 3D Shaded Broadcast Basketball (with live dribble bounce when held in 2.5D!)
+    const floorBall = proj.project(frame.ball.x, frame.ball.y, 0);
+    let zFt = Math.max(0, frame.ball.z);
+    if (mode === 'tv25d') {
+      if (frame.ball.isShot) {
+        // Elevate shot ball to authentic NBA arc height up to the 10ft rim
+        zFt = 5.5 + Math.min(18, frame.ball.z) * 0.72;
+      } else if (frame.ball.holderId) {
+        // Live rhythmic dribbling bounce beside the ball-handler's hand!
+        zFt = 0.7 + Math.abs(Math.sin(timeSec * 14)) * 3.1;
+      } else {
+        zFt = 4.2 + frame.ball.z * 0.45;
+      }
+    }
+    const airBall = proj.project(frame.ball.x, frame.ball.y, mode === 'tv25d' ? zFt : 0);
+    const drawY = mode === 'tv25d' ? airBall.y : floorBall.y - zFt * 0.58;
+    const drawX = airBall.x + (mode === 'tv25d' && frame.ball.holderId ? 5.5 * floorBall.scale : 0);
+    const ballR =
+      Math.max(4.4, dotR * 0.5) *
+      floorBall.scale *
+      (mode === 'tv25d' ? 1 + Math.min(16, zFt) * 0.015 : 1 + Math.min(18, zFt) * 0.028);
+
+    // Dynamic ground shadow
+    const shadowScale = Math.max(0.45, 1 - zFt * 0.026);
     ctx.beginPath();
-    const shadowScale = Math.max(0.55, 1 - zLift * 0.025);
-    ctx.ellipse(bx, by + zLift * 0.44 + 2.8, ballR * 0.86 * shadowScale, ballR * 0.36 * shadowScale, 0, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.16, 0.38 - zLift * 0.012)})`;
+    ctx.ellipse(
+      drawX,
+      floorBall.y + (mode === 'tv25d' ? 1.5 : zFt * 0.44 + 2.8),
+      ballR * 0.88 * shadowScale,
+      ballR * 0.36 * shadowScale,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.14, 0.38 - zFt * 0.012)})`;
     ctx.fill();
 
-    const drawY = by - zLift * 0.58;
-    const ballGrad = ctx.createRadialGradient(bx - ballR * 0.32, drawY - ballR * 0.32, ballR * 0.1, bx, drawY, ballR);
-    ballGrad.addColorStop(0, '#ff9a3c');
+    // 3D Spherical Basketball
+    const ballGrad = ctx.createRadialGradient(drawX - ballR * 0.32, drawY - ballR * 0.32, ballR * 0.1, drawX, drawY, ballR);
+    ballGrad.addColorStop(0, '#ff9f43');
     ballGrad.addColorStop(0.55, '#f97316');
     ballGrad.addColorStop(1, '#9a3412');
 
     ctx.beginPath();
-    ctx.arc(bx, drawY, ballR, 0, Math.PI * 2);
+    ctx.arc(drawX, drawY, ballR, 0, Math.PI * 2);
     ctx.fillStyle = ballGrad;
     ctx.fill();
-    ctx.lineWidth = 1.1;
+    ctx.lineWidth = 1.05;
     ctx.strokeStyle = '#1b120c';
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(bx - ballR, drawY);
-    ctx.lineTo(bx + ballR, drawY);
-    ctx.moveTo(bx, drawY - ballR);
-    ctx.lineTo(bx, drawY + ballR);
+    ctx.moveTo(drawX - ballR, drawY);
+    ctx.lineTo(drawX + ballR, drawY);
+    ctx.moveTo(drawX, drawY - ballR);
+    ctx.lineTo(drawX, drawY + ballR);
     ctx.strokeStyle = 'rgba(20, 12, 6, 0.72)';
     ctx.lineWidth = 0.8;
     ctx.stroke();
 
-    // 9. Broadcast Top-Left Set + Defense + Live Phase Pill
+    // 9. Swish / Rim Bounce Burst & Mid-Air Block Shockwave (aligned to raised 3D rim in 2.5D!)
+    if (frame.hoopEffect) {
+      const hoop = frame.hoopEffect.side === 'home' ? RIGHT_HOOP : LEFT_HOOP;
+      const hp = proj.project(hoop.x, hoop.y, mode === 'tv25d' ? 9.6 : 0);
+      const p = frame.hoopEffect.progress;
+      ctx.beginPath();
+      ctx.arc(hp.x, hp.y, pxPerFt * (1.2 + p * 3.8) * hp.scale, 0, Math.PI * 2);
+      ctx.strokeStyle =
+        frame.hoopEffect.kind === 'swish'
+          ? `rgba(250, 204, 21, ${(1 - p) * 0.95})`
+          : `rgba(239, 68, 68, ${(1 - p) * 0.75})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Golden spark burst on swish!
+      if (frame.hoopEffect.kind === 'swish') {
+        for (let k = 0; k < 8; k++) {
+          const ang = (k * Math.PI) / 4 + p * 0.6;
+          const r1 = pxPerFt * (1.0 + p * 2.2) * hp.scale;
+          const r2 = pxPerFt * (1.6 + p * 3.2) * hp.scale;
+          ctx.beginPath();
+          ctx.moveTo(hp.x + Math.cos(ang) * r1, hp.y + Math.sin(ang) * r1);
+          ctx.lineTo(hp.x + Math.cos(ang) * r2, hp.y + Math.sin(ang) * r2);
+          ctx.strokeStyle = `rgba(253, 224, 71, ${(1 - p) * 0.9})`;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+    }
+
+    if (frame.blockBurst) {
+      const { x, y, progress } = frame.blockBurst;
+      const bp = proj.project(x, y, mode === 'tv25d' ? 7.5 : 0);
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, pxPerFt * (1.1 + progress * 2.8) * bp.scale, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(239, 68, 68, ${(1 - progress) * 0.95})`;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      const ray = pxPerFt * (0.9 + progress * 1.6) * bp.scale;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - progress) * 0.92})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(bp.x - ray, bp.y - ray);
+      ctx.lineTo(bp.x + ray, bp.y + ray);
+      ctx.moveTo(bp.x + ray, bp.y - ray);
+      ctx.lineTo(bp.x - ray, bp.y + ray);
+      ctx.stroke();
+    }
+
+    // 10. Top-Left Play/Defense Pill & Center Callout Pill (positioned cleanly below LED in 2.5D)
+    const hudY = mode === 'tv25d' ? proj.botY - 22 : proj.offsetY + 5;
+    const hudX = mode === 'tv25d' ? Math.max(8, proj.offsetX + 8) : proj.offsetX + 5;
     const tagText = `${frame.playLabel} • ${DEFENSE_LABELS[frame.defenseScheme]} • ${frame.phaseLabel}`;
     ctx.font = '700 10px "Inter", sans-serif';
     const tagW = ctx.measureText(tagText).width + 12;
-    ctx.fillStyle = 'rgba(11, 14, 19, 0.84)';
+    ctx.fillStyle = 'rgba(9, 12, 18, 0.84)';
     ctx.beginPath();
-    ctx.roundRect(offsetX + 5, offsetY + 5, tagW, 18, 4.5);
+    ctx.roundRect(hudX, hudY, tagW, 18, 4.5);
     ctx.fill();
     ctx.fillStyle = '#e2e8f0';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(tagText, offsetX + 11, offsetY + 14);
+    ctx.fillText(tagText, hudX + 6, hudY + 9);
 
-    // 10. Event Callout Pill
-    if (frame.calloutText) {
+    if (frame.calloutText && mode === 'top2d') {
       ctx.font = '800 12.5px "Barlow Condensed", sans-serif';
       const cwPill = ctx.measureText(frame.calloutText).width + 18;
       ctx.fillStyle = 'rgba(11, 14, 19, 0.92)';
       ctx.beginPath();
-      ctx.roundRect(w / 2 - cwPill / 2, offsetY + 5, cwPill, 20, 5);
+      ctx.roundRect(w / 2 - cwPill / 2, proj.offsetY + 5, cwPill, 20, 5);
       ctx.fill();
       ctx.strokeStyle = '#f97316';
       ctx.lineWidth = 1.3;
@@ -725,7 +1524,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       ctx.fillStyle = '#facc15';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(frame.calloutText, w / 2, offsetY + 15.5);
+      ctx.fillText(frame.calloutText, w / 2, proj.offsetY + 15.5);
     }
   };
 
@@ -741,7 +1540,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
     let loadedLogo: HTMLImageElement | null = null;
 
     const redraw = () => {
-      if (staticCanvasRef.current) drawStaticFullCourt(staticCanvasRef.current, homeTeam, loadedLogo);
+      if (staticCanvasRef.current) drawStaticCourt(staticCanvasRef.current, homeTeam, cameraMode, loadedLogo);
       if (lastFrameRef.current) drawDynamic(lastFrameRef.current);
     };
 
@@ -767,12 +1566,52 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       cancelled = true;
       ro.disconnect();
     };
-  }, [homeTeam, awayTeam]);
+  }, [homeTeam, awayTeam, cameraMode]);
+
+  const [shaking, setShaking] = useState(false);
+
+  useEffect(() => {
+    if (!highlight?.heavyImpact) return;
+    setShaking(true);
+    const t = window.setTimeout(() => setShaking(false), 260);
+    return () => window.clearTimeout(t);
+  }, [highlight?.id, highlight?.heavyImpact]);
 
   return (
-    <div className="fm-court-stage" aria-label="2D Canlı NBA Taktik Sahası">
+    <div
+      className={`fm-court-stage ${shaking ? 'impact-shake' : ''}`}
+      aria-label="Canlı NBA Yayın Sahası"
+    >
       <canvas ref={staticCanvasRef} className="court-canvas" />
       <canvas ref={dynamicCanvasRef} className="court-canvas" />
+
+      {/* TNT / ESPN Broadcast Highlight Lower-Third Pop-Up! */}
+      {highlight && (
+        <div
+          key={highlight.id}
+          className="broadcast-hl-card"
+          style={{ borderLeftColor: highlight.teamColor }}
+          aria-live="polite"
+        >
+          <PlayerAvatar
+            playerId={highlight.playerId}
+            name={highlight.playerName}
+            jersey={highlight.jersey}
+            ovr={highlight.ovr}
+            teamColor={highlight.teamColor}
+            size="md"
+          />
+          <div className="broadcast-hl-body">
+            <span className="broadcast-hl-tag" style={{ color: highlight.accentColor }}>
+              {highlight.tag}
+            </span>
+            <strong className="broadcast-hl-name">{highlight.playerName}</strong>
+            <span className="broadcast-hl-stat">
+              {highlight.teamAbbrev} • {highlight.statLine}
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 });
