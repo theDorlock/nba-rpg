@@ -10,6 +10,8 @@ import {
   type TrainingFocus,
 } from '@nba-rpg/sim-core';
 import { ClipboardList } from 'lucide-react';
+import { PlayerAvatar } from '../PlayerAvatar';
+import { ovrTierClass } from '../TeamCrest';
 
 interface FranchiseRosterTabProps {
   state: FranchiseState;
@@ -185,15 +187,23 @@ export function FranchiseRosterTab({
                     <td>
                       <button
                         type="button"
-                        className="box-player-link"
+                        className="box-player-link fr-player-cell"
                         onClick={() => onInspectPlayer(p, userTeam.fullName)}
                       >
-                        #{p.jersey} {p.name}
+                        <PlayerAvatar
+                          playerId={p.id}
+                          name={p.name}
+                          jersey={p.jersey}
+                          ovr={p.ovr}
+                          teamColor={userTeam.primaryColor}
+                          size="xs"
+                        />
+                        <span>#{p.jersey} {p.name}</span>
                       </button>
                     </td>
                     <td>{p.age}</td>
                     <td>
-                      <span className="ovr-badge">{p.ovr}</span>
+                      <span className={ovrTierClass(p.ovr)}>{p.ovr}</span>
                     </td>
                     <td style={{ color: p.potential > p.ovr + 2 ? 'var(--accent-green)' : 'var(--text-secondary)' }}>
                       {p.potential}

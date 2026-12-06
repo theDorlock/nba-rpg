@@ -1,4 +1,5 @@
 import type { BadgeId, Player, PlayerStats } from '@nba-rpg/sim-core';
+import { PlayerAvatar } from './PlayerAvatar';
 import { ovrTierClass } from './TeamCrest';
 
 interface PlayerScoutModalProps {
@@ -71,44 +72,6 @@ function statColor(v: number): string {
   if (v >= 72) return '#facc15';
   if (v >= 58) return '#38bdf8';
   return '#68778f';
-}
-
-function PlayerJerseySvg({ jersey, ovr }: { jersey: number; ovr: number }) {
-  const accent = ovr >= 90 ? '#facc15' : ovr >= 85 ? '#f97316' : ovr >= 80 ? '#38bdf8' : '#22c55e';
-  return (
-    <svg width="68" height="74" viewBox="0 0 68 74" className="scout-jersey-svg" aria-hidden="true">
-      <defs>
-        <linearGradient id="jerseyBody" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#1e293b" />
-          <stop offset="100%" stopColor="#0f172a" />
-        </linearGradient>
-      </defs>
-      {/* Jersey silhouette */}
-      <path
-        d="M19 6 L26 6 Q34 16 42 6 L49 6 L57 17 C52 21 51 28 54 34 L54 67 C54 69 52 70 50 70 L18 70 C16 70 14 69 14 67 L14 34 C17 28 16 21 11 17 Z"
-        fill="url(#jerseyBody)"
-        stroke={accent}
-        strokeWidth="2"
-      />
-      {/* Neck & side trim */}
-      <path d="M24 6 Q34 18 44 6" fill="none" stroke={accent} strokeWidth="2.4" />
-      <line x1="17" y1="35" x2="17" y2="68" stroke={accent} strokeWidth="2" opacity="0.55" />
-      <line x1="51" y1="35" x2="51" y2="68" stroke={accent} strokeWidth="2" opacity="0.55" />
-      {/* Jersey Number */}
-      <text
-        x="34"
-        y="46"
-        textAnchor="middle"
-        dominantBaseline="central"
-        fill="#f8fafc"
-        fontFamily="'Barlow Condensed', sans-serif"
-        fontWeight="800"
-        fontSize={jersey >= 10 ? '26' : '28'}
-      >
-        {jersey}
-      </text>
-    </svg>
-  );
 }
 
 function PlayerRadarSvg({ player }: { player: Player }) {
@@ -198,7 +161,16 @@ export function PlayerScoutModal({ player, teamName, onClose }: PlayerScoutModal
       <div className="modal-card modal-wide scout-pro-modal">
         <div className="scout-pro-header">
           <div className="scout-pro-id">
-            <PlayerJerseySvg jersey={player.jersey} ovr={player.ovr} />
+            <div className="scout-portrait-wrap">
+              <PlayerAvatar
+                playerId={player.id}
+                name={player.name}
+                jersey={player.jersey}
+                ovr={player.ovr}
+                size="xl"
+              />
+              <span className="scout-jersey-pill">#{player.jersey}</span>
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span className="fm-pos-tag starter">{player.pos}</span>

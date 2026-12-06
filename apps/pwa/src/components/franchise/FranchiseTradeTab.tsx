@@ -15,6 +15,7 @@ import {
   type TradePackage,
 } from '@nba-rpg/sim-core';
 import { ArrowLeftRight, CheckCircle2, Sparkles, XCircle } from 'lucide-react';
+import { PlayerAvatar } from '../PlayerAvatar';
 
 interface FranchiseTradeTabProps {
   state: FranchiseState;
@@ -291,6 +292,14 @@ export function FranchiseTradeTab({
                       checked={checked}
                       onChange={() => toggleItem(setUserSelPlayers, p.id)}
                     />
+                    <PlayerAvatar
+                      playerId={p.id}
+                      name={p.name}
+                      jersey={p.jersey}
+                      ovr={p.ovr}
+                      teamColor={userTeam.primaryColor}
+                      size="xs"
+                    />
                     <span className="fm-pos-tag">{p.pos}</span>
                     <button
                       type="button"
@@ -350,6 +359,14 @@ export function FranchiseTradeTab({
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleItem(setPartnerSelPlayers, p.id)}
+                    />
+                    <PlayerAvatar
+                      playerId={p.id}
+                      name={p.name}
+                      jersey={p.jersey}
+                      ovr={p.ovr}
+                      teamColor={partnerTeam.primaryColor}
+                      size="xs"
                     />
                     <span className="fm-pos-tag">{p.pos}</span>
                     <button

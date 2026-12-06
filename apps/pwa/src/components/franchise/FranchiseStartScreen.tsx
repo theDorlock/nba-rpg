@@ -8,6 +8,7 @@ import {
 import { Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
 import arenaHeroUrl from '../../assets/arena-hero.jpg';
 import { parseFranchiseJson } from '../../storage/franchiseDb';
+import { PlayerAvatar } from '../PlayerAvatar';
 import { ovrTierClass, TeamCrest } from '../TeamCrest';
 
 interface FranchiseStartScreenProps {
@@ -315,6 +316,14 @@ export function FranchiseStartScreen({
               <div className="lobby-roster-list">
                 {selectedInfo.stars.map((p) => (
                   <div key={p.id} className="lobby-player-btn" style={{ cursor: 'default' }}>
+                    <PlayerAvatar
+                      playerId={p.id}
+                      name={p.name}
+                      jersey={p.jersey}
+                      ovr={p.ovr}
+                      teamColor={selectedInfo.team.primaryColor}
+                      size="sm"
+                    />
                     <span className="fm-pos-tag starter">{p.pos}</span>
                     <div className="lobby-p-meta">
                       <span className="lobby-p-name">#{p.jersey} {p.name}</span>

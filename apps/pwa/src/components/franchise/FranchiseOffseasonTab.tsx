@@ -10,7 +10,8 @@ import {
   type ProspectRiskTag,
 } from '@nba-rpg/sim-core';
 import { Award, FastForward, Play, Search, Sparkles, UserPlus } from 'lucide-react';
-import { TeamCrest } from '../TeamCrest';
+import { PlayerAvatar } from '../PlayerAvatar';
+import { ovrTierClass, TeamCrest } from '../TeamCrest';
 
 interface FranchiseOffseasonTabProps {
   state: FranchiseState;
@@ -364,15 +365,31 @@ export function FranchiseOffseasonTab({
                   { title: 'ROY (Yılın Çaylağı)', data: aw.roy },
                   { title: '6MOY (Yılın 6. Adamı)', data: aw.sixthMan },
                   { title: 'MIP (En Çok Gelişen)', data: aw.mip },
-                ].map((card) => (
-                  <div key={card.title} className="fr-award-card">
-                    <span className="mini-stat-label">{card.title}</span>
-                    <strong>{card.data?.name ?? '—'}</strong>
-                    <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                      {card.data ? `${teamMap.get(card.data.teamId)?.abbrev ?? card.data.teamId} • ${card.data.summary}` : '—'}
-                    </span>
-                  </div>
-                ))}
+                ].map((card) => {
+                  const tm = card.data ? teamMap.get(card.data.teamId) : null;
+                  return (
+                    <div key={card.title} className="fr-award-card">
+                      <div className="fr-leader-row">
+                        {card.data && (
+                          <PlayerAvatar
+                            playerId={card.data.playerId}
+                            name={card.data.name}
+                            teamColor={tm?.primaryColor}
+                            ovr={90}
+                            size="md"
+                          />
+                        )}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                          <span className="mini-stat-label">{card.title}</span>
+                          <strong>{card.data?.name ?? '—'}</strong>
+                          <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                            {card.data ? `${tm?.abbrev ?? card.data.teamId} • ${card.data.summary}` : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </>
           )}
@@ -842,14 +859,21 @@ export function FranchiseOffseasonTab({
                     <td>
                       <button
                         type="button"
-                        className="box-player-link"
+                        className="box-player-link fr-player-cell"
                         onClick={() => onInspectPlayer(p, 'Serbest Oyuncu (FA)')}
                       >
-                        {p.name}
+                        <PlayerAvatar
+                          playerId={p.id}
+                          name={p.name}
+                          jersey={p.jersey}
+                          ovr={p.ovr}
+                          size="xs"
+                        />
+                        <span>{p.name}</span>
                       </button>
                     </td>
                     <td className="mono">{p.age}</td>
-                    <td><span className="ovr-badge">{p.ovr}</span></td>
+                    <td><span className={ovrTierClass(p.ovr)}>{p.ovr}</span></td>
                     <td className="mono">{p.potential}</td>
                     <td className="mono">
                       <div>${m?.askingSalaryM ?? NBA_CBA.VET_MIN_M}M × {m?.askingYears ?? 1}Y</div>

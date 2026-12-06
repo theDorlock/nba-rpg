@@ -5,6 +5,7 @@ import {
   type FranchisePlayer,
   type FranchiseState,
 } from '@nba-rpg/sim-core';
+import { PlayerAvatar } from '../PlayerAvatar';
 
 interface FranchiseStandingsTabProps {
   state: FranchiseState;
@@ -232,10 +233,21 @@ export function FranchiseStandingsTab({ state, onInspectPlayer }: FranchiseStand
                       <td>
                         <button
                           type="button"
-                          className="box-player-link"
+                          className="box-player-link fr-player-cell"
                           onClick={() => onInspectPlayer(row.player, row.team?.fullName ?? row.player.teamId)}
                         >
-                          {row.player.name} <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>({row.player.pos})</span>
+                          <PlayerAvatar
+                            playerId={row.player.id}
+                            name={row.player.name}
+                            jersey={row.player.jersey}
+                            ovr={row.player.ovr}
+                            teamColor={row.team?.primaryColor}
+                            size="xs"
+                          />
+                          <span>
+                            {row.player.name}{' '}
+                            <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>({row.player.pos})</span>
+                          </span>
                         </button>
                       </td>
                       <td><strong>{row.team?.abbrev ?? row.player.teamId}</strong></td>

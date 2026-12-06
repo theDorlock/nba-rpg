@@ -15,6 +15,7 @@ import {
   type ScheduledGame,
 } from '@nba-rpg/sim-core';
 import { Calendar, FastForward, Mail, Play, Trophy, Zap } from 'lucide-react';
+import { PlayerAvatar } from '../PlayerAvatar';
 import { TeamCrest } from '../TeamCrest';
 
 interface FranchiseDashboardTabProps {
@@ -479,11 +480,23 @@ export function FranchiseDashboardTab({
                   className="fr-leader-card"
                   onClick={() => onInspectPlayer(card.item.p, userTeam.fullName)}
                 >
-                  <span className="mini-stat-label">{card.label}</span>
-                  <strong className="fr-leader-val">{card.val}</strong>
-                  <span className="fr-leader-name">
-                    #{card.item.p.jersey} {card.item.p.shortName} ({card.item.p.pos})
-                  </span>
+                  <div className="fr-leader-row">
+                    <PlayerAvatar
+                      playerId={card.item.p.id}
+                      name={card.item.p.name}
+                      jersey={card.item.p.jersey}
+                      ovr={card.item.p.ovr}
+                      teamColor={userTeam.primaryColor}
+                      size="md"
+                    />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                      <span className="mini-stat-label">{card.label}</span>
+                      <strong className="fr-leader-val">{card.val}</strong>
+                      <span className="fr-leader-name">
+                        #{card.item.p.jersey} {card.item.p.shortName} ({card.item.p.pos})
+                      </span>
+                    </div>
+                  </div>
                 </button>
               ))}
             </div>
