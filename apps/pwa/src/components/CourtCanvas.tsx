@@ -10,7 +10,7 @@ import {
   type Team,
   type TrailSample,
 } from '@nba-rpg/sim-core';
-import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerAvatar, getPlayerHeadshotUrl } from './PlayerAvatar';
 import { getTeamLogoUrls } from './TeamCrest';
 
 export type CourtCameraMode = 'tv25d' | 'top2d';
@@ -57,8 +57,6 @@ const DEFENSE_LABELS: Record<DefenseScheme, string> = {
   press: 'Tam Saha Baskı',
 };
 
-const SKIN_TONES = ['#6b3e26', '#8d5524', '#a86b3c', '#c68642', '#d9a074', '#e8be9e', '#56311d', '#7c4a2a'];
-const HAIR_TONES = ['#141210', '#231b15', '#342419', '#1c1816', '#0d0c0b'];
 
 function hashId(str: string): number {
   let h = 2166136261;
@@ -867,7 +865,64 @@ function draw3dHoopAssembly(
   ctx.stroke();
 }
 
-/** Draws an Animated Stylized 2.5D Basketball Athlete (NO BEADS!) scaled by real heightIn & perspective! */
+interface DribbleAnchor {
+  handX: number;
+  handY: number;
+  floorY: number;
+  bounce01: number;
+  scale: number;
+}
+
+/** Draws a sculpted tapered limb segment (thigh, shin, upper arm, forearm) — zero stick-figure lines! */
+function drawTaperedLimb(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  r1: number,
+  r2: number,
+  fill: string,
+  stroke?: string,
+) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.25) {
+    ctx.beginPath();
+    ctx.arc(x1, y1, Math.max(r1, r2), 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    return;
+  }
+  const angle = Math.atan2(dy, dx);
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  ctx.beginPath();
+  ctx.moveTo(x1 + nx * r1, y1 + ny * r1);
+  ctx.lineTo(x2 + nx * r2, y2 + ny * r2);
+  ctx.arc(x2, y2, r2, angle + Math.PI / 2, angle - Math.PI / 2, true);
+  ctx.lineTo(x1 - nx * r1, y1 - ny * r1);
+  ctx.arc(x1, y1, r1, angle - Math.PI / 2, angle + Math.PI / 2, true);
+  ctx.closePath();
+
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+  }
+}
+
+/**
+ * Draws a Broadcast Stil 1 2.5D NBA Athlete:
+ * - Real NBA ESPN headshot inside a crisp circular broadcast head (zero random skin tones!)
+ * - Sculpted 2-segment limbs in NBA compression sleeves & full-length leg tights
+ * - Authentic visibly distinct NBA height & position build scaling (5'11" guard -> 7'4" center!)
+ * - Gravity-synced, hand-locked dribble anchor returned so the ball bounces straight into the palm
+ */
 function drawStylizedPlayer25D(
   ctx: CanvasRenderingContext2D,
   d: CourtDot,
@@ -875,47 +930,66 @@ function drawStylizedPlayer25D(
   jerseyFill: string,
   trimColor: string,
   isOffense: boolean,
+  attackDir: 1 | -1,
   heightIn: number,
   timeSec: number,
   isJumping: boolean,
-) {
+  headshotImg: HTMLImageElement | null,
+): DribbleAnchor | null {
   const floor = proj.project(d.x, d.y, 0);
-  // Real NBA height scaling: 72" (6'0") -> 0.90x, 79" (6'7") -> 1.00x, 88" (7'4" Wemby!) -> 1.15x!
-  const heightMult = Math.max(0.88, Math.min(1.18, 0.88 + ((heightIn - 71) / 17) * 0.28));
-  const unit = Math.max(8.5, proj.pxPerFt * 1.48) * floor.scale * heightMult;
+
+  // Real, clearly visible NBA height scaling: 71" (5'11") -> 0.78x, 79" (6'7") -> 1.04x, 87" (7'3") -> 1.30x!
+  const heightRatio = Math.max(0, Math.min(1.18, (heightIn - 71) / 16));
+  const hScale = 0.78 + heightRatio * 0.52;
+  const buildScale =
+    d.pos === 'C' ? 1.11 : d.pos === 'PF' ? 1.06 : d.pos === 'SF' ? 1.0 : d.pos === 'SG' ? 0.95 : 0.91;
+
+  const baseUnit = Math.max(8.2, proj.pxPerFt * 1.44) * floor.scale;
+  const unit = baseUnit * hScale;
 
   const moveSpeed = Math.hypot(d.vx, d.vy);
+  const moveFactor = Math.min(1, Math.max(0, (moveSpeed - 0.35) / 8.5));
   const hash = hashId(d.playerId);
-  const skin = SKIN_TONES[hash % SKIN_TONES.length];
-  const hair = HAIR_TONES[(hash >> 3) % HAIR_TONES.length];
 
-  // Smooth jump elevation when shooting/dunking/blocking
-  const jumpLift = isJumping ? unit * 0.62 : 0;
-  const stridePhase = timeSec * (6.5 + Math.min(8, moveSpeed * 0.65)) + (hash % 17);
-  const isMoving = moveSpeed > 0.6;
-  const legSwing = isMoving && !isJumping ? Math.sin(stridePhase) * unit * 0.24 : 0;
-  const bob = isMoving && !isJumping ? Math.abs(Math.cos(stridePhase)) * unit * 0.08 : 0;
-  const crouch = !isOffense && !isJumping ? unit * 0.1 : 0;
+  // Compression gear palette (ZERO random skin tones — matches NBA sleeves & leg tights!)
+  const lightJersey = isLightColor(jerseyFill);
+  const sleeveFill = lightJersey ? '#dce3ec' : '#181f2c';
+  const sleeveStroke = lightJersey ? 'rgba(15, 23, 42, 0.55)' : 'rgba(255, 255, 255, 0.16)';
+  const gloveFill = lightJersey ? '#cbd5e1' : '#252f42';
+
+  // Smooth athletic facing direction (leading velocity when moving, attacking hoop when stationary)
+  const facing: 1 | -1 = Math.abs(d.vx) > 0.7 ? (d.vx > 0 ? 1 : -1) : attackDir;
+
+  // Smooth velocity-weighted stride & vertical cadence (zero frantic jitter!)
+  const stridePhase = timeSec * 7.6 + (hash % 19) * 0.37;
+  const strideSin = Math.sin(stridePhase) * moveFactor;
+  const strideCos = Math.cos(stridePhase) * moveFactor;
+
+  const jumpLift = isJumping ? unit * 0.68 : 0;
+  const runBob = !isJumping ? Math.abs(strideCos) * unit * 0.065 : 0;
+  const idleBreathe = !isJumping && moveFactor < 0.15 ? Math.sin(timeSec * 2.6 + (hash % 11)) * unit * 0.022 : 0;
+  const defCrouch = !isOffense && !isJumping ? unit * 0.12 : 0;
+  const leanX = Math.max(-1, Math.min(1, d.vx / 13)) * unit * 0.14;
 
   const px = floor.x;
   const py = floor.y;
 
   // 1. Active Ball-Handler Floor Spotlight Halo
   if (d.hasBall) {
-    const spot = ctx.createRadialGradient(px, py, unit * 0.2, px, py, unit * 1.65);
+    const spot = ctx.createRadialGradient(px, py, unit * 0.18, px, py, unit * 1.6);
     spot.addColorStop(0, 'rgba(255, 245, 210, 0.36)');
     spot.addColorStop(1, 'rgba(255, 245, 210, 0)');
     ctx.fillStyle = spot;
     ctx.beginPath();
-    ctx.ellipse(px, py, unit * 1.65, unit * 0.72, 0, 0, Math.PI * 2);
+    ctx.ellipse(px, py, unit * 1.6, unit * 0.68, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // 2. Grounded Drop Shadow (shrinks slightly when jumping!)
-  const shScale = isJumping ? 0.72 : 1.0;
+  // 2. Grounded Drop Shadow (scales with build & shrinks cleanly during jumps)
+  const shScale = isJumping ? 0.68 : 1.0;
   ctx.beginPath();
-  ctx.ellipse(px, py + 1, unit * 0.56 * shScale, unit * 0.22 * shScale, 0, 0, Math.PI * 2);
-  ctx.fillStyle = isJumping ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.38)';
+  ctx.ellipse(px, py + 1.2, unit * 0.56 * buildScale * shScale, unit * 0.22 * shScale, 0, 0, Math.PI * 2);
+  ctx.fillStyle = isJumping ? 'rgba(0, 0, 0, 0.20)' : 'rgba(0, 0, 0, 0.40)';
   ctx.fill();
 
   // 3. Status Floor Rings (Double-Team Trap / Hot Hand / Ball-Handler Ring)
@@ -923,165 +997,314 @@ function drawStylizedPlayer25D(
     ctx.save();
     ctx.setLineDash([3.5, 3]);
     ctx.beginPath();
-    ctx.ellipse(px, py + 1, unit * 0.92, unit * 0.38, 0, 0, Math.PI * 2);
+    ctx.ellipse(px, py + 1.2, unit * 0.94, unit * 0.38, 0, 0, Math.PI * 2);
     ctx.strokeStyle = '#ef4444';
     ctx.lineWidth = 1.9;
     ctx.stroke();
     ctx.restore();
   } else if (d.hotCold === 'hot') {
     ctx.beginPath();
-    ctx.ellipse(px, py + 1, unit * 0.82, unit * 0.34, 0, 0, Math.PI * 2);
+    ctx.ellipse(px, py + 1.2, unit * 0.84, unit * 0.34, 0, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(249, 115, 22, 0.92)';
     ctx.lineWidth = 1.8;
     ctx.stroke();
   } else if (d.hasBall) {
     ctx.beginPath();
-    ctx.ellipse(px, py + 1, unit * 0.76, unit * 0.3, 0, 0, Math.PI * 2);
+    ctx.ellipse(px, py + 1.2, unit * 0.78, unit * 0.3, 0, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
     ctx.lineWidth = 1.4;
     ctx.stroke();
   }
 
-  // Vertical anchor for athlete's feet
-  const footY = py - jumpLift - bob;
-  const hipY = footY - unit * 0.88 + crouch;
-  const shoulderY = hipY - unit * 0.92;
-  const headY = shoulderY - unit * 0.36;
-  const facing = d.vx >= 0 ? 1 : -1;
-
-  // 4. Animated Legs & Basketball Sneakers
-  const leftFootX = px - unit * 0.2 + legSwing;
-  const rightFootX = px + unit * 0.2 - legSwing;
-  const leftFootY = footY - Math.max(0, -legSwing * 0.35);
-  const rightFootY = footY - Math.max(0, legSwing * 0.35);
-
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = skin;
-  ctx.lineWidth = Math.max(2.1, unit * 0.19);
-  ctx.beginPath();
-  ctx.moveTo(px - unit * 0.16, hipY + unit * 0.2);
-  ctx.lineTo(leftFootX, leftFootY - unit * 0.08);
-  ctx.moveTo(px + unit * 0.16, hipY + unit * 0.2);
-  ctx.lineTo(rightFootX, rightFootY - unit * 0.08);
-  ctx.stroke();
-
-  // Crisp NBA Sneakers (white/team-accent)
-  for (const [sx, sy] of [
-    [leftFootX, leftFootY],
-    [rightFootX, rightFootY],
-  ]) {
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.ellipse(sx + facing * unit * 0.05, sy, unit * 0.17, unit * 0.09, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#0b0e13';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-  }
-
-  // 5. Basketball Shorts
-  ctx.fillStyle = jerseyFill;
-  ctx.strokeStyle = '#0b0e13';
-  ctx.lineWidth = 0.9;
-  ctx.beginPath();
-  ctx.roundRect(px - unit * 0.34, hipY - unit * 0.02, unit * 0.68, unit * 0.44, unit * 0.1);
-  ctx.fill();
-  ctx.stroke();
-
-  // 6. Jersey Torso with Side Trim
-  const torsoW = unit * 0.72;
+  // Skeleton vertical anchors
+  const footY = py - jumpLift - runBob;
+  const hipY = footY - unit * 0.96 + defCrouch + idleBreathe;
   const torsoH = unit * 0.92;
-  ctx.fillStyle = jerseyFill;
-  ctx.beginPath();
-  ctx.roundRect(px - torsoW / 2, shoulderY, torsoW, torsoH, [unit * 0.18, unit * 0.18, unit * 0.08, unit * 0.08]);
-  ctx.fill();
-  ctx.strokeStyle = isLightColor(jerseyFill) ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.45)';
-  ctx.lineWidth = 1.05;
-  ctx.stroke();
+  const torsoW = unit * 0.78 * buildScale;
+  const shoulderY = hipY - torsoH;
+  const torsoCx = px + leanX;
 
-  // Side accent trim stripes on jersey
-  ctx.fillStyle = trimColor;
-  ctx.fillRect(px - torsoW / 2 + 1, shoulderY + unit * 0.18, Math.max(1.4, unit * 0.1), torsoH - unit * 0.26);
-  ctx.fillRect(px + torsoW / 2 - Math.max(1.4, unit * 0.1) - 1, shoulderY + unit * 0.18, Math.max(1.4, unit * 0.1), torsoH - unit * 0.26);
+  // Broadcast head scales gently with height while staying crisp & readable for guards too
+  const headR = Math.max(5.6, baseUnit * (0.45 + heightRatio * 0.08));
+  const headX = torsoCx + leanX * 0.22;
+  const headY = shoulderY - headR * 0.92;
 
-  // 7. Pose-Aware Animated Arms!
-  ctx.strokeStyle = skin;
-  ctx.lineWidth = Math.max(1.9, unit * 0.16);
-  ctx.beginPath();
-  if (d.isScreening) {
-    // Solid screen stance: arms braced across chest!
-    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px + torsoW * 0.12, shoulderY + unit * 0.48);
-    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px - torsoW * 0.12, shoulderY + unit * 0.48);
-  } else if (isJumping) {
-    // Jump shot / block: shooting arm raised high!
-    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px - torsoW * 0.65, shoulderY - unit * 0.32);
-    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px + torsoW * 0.22 * facing, headY - unit * 0.56);
-  } else if (d.hasBall) {
-    // Active Dribble pose!
-    const dribblePump = Math.sin(timeSec * 14) * unit * 0.14;
-    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px - torsoW * 0.72, shoulderY + unit * 0.45);
-    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px + torsoW * 0.76 * facing, hipY + unit * 0.05 + dribblePump);
-  } else if (!isOffense) {
-    // Active Defensive Stance: arms wide contesting passing/driving lanes!
-    const contestWave = Math.sin(timeSec * 5 + hash) * unit * 0.1;
-    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px - torsoW * 0.94, shoulderY + unit * 0.12 + contestWave);
-    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px + torsoW * 0.94, shoulderY + unit * 0.12 - contestWave);
-  } else {
-    // Running off-ball arms swinging naturally
-    ctx.moveTo(px - torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px - torsoW * 0.62 - legSwing * 0.4, shoulderY + unit * 0.64);
-    ctx.moveTo(px + torsoW * 0.48, shoulderY + unit * 0.16);
-    ctx.lineTo(px + torsoW * 0.62 + legSwing * 0.4, shoulderY + unit * 0.64);
+  // 4. Sculpted 2-Segment Legs in Full-Length NBA Compression Tights + Crew Socks + Sneakers
+  const stanceHalf = d.isScreening
+    ? unit * 0.30 * buildScale
+    : !isOffense && !isJumping
+      ? unit * 0.28 * buildScale
+      : unit * 0.19 * buildScale;
+
+  const hipLX = px - unit * 0.15 * buildScale;
+  const hipRX = px + unit * 0.15 * buildScale;
+
+  let lAnkleX = px - stanceHalf + strideSin * unit * 0.30;
+  let rAnkleX = px + stanceHalf - strideSin * unit * 0.30;
+  let lAnkleY = footY - Math.max(0, -strideSin) * unit * 0.22;
+  let rAnkleY = footY - Math.max(0, strideSin) * unit * 0.22;
+
+  if (isJumping) {
+    lAnkleX = px - unit * 0.18;
+    rAnkleX = px + unit * 0.18;
+    lAnkleY = footY - unit * 0.14;
+    rAnkleY = footY - unit * 0.06;
   }
+
+  const kneeBendX = isJumping ? facing * unit * 0.16 : !isOffense ? 0 : facing * unit * 0.09 * moveFactor;
+  const lKneeX = (hipLX + lAnkleX) * 0.5 + kneeBendX - (!isOffense ? unit * 0.08 : 0);
+  const rKneeX = (hipRX + rAnkleX) * 0.5 + kneeBendX + (!isOffense ? unit * 0.08 : 0);
+  const lKneeY = (hipY + unit * 0.24 + lAnkleY) * 0.5 - (isJumping ? unit * 0.08 : 0);
+  const rKneeY = (hipY + unit * 0.24 + rAnkleY) * 0.5 - (isJumping ? unit * 0.05 : 0);
+
+  const thighR = Math.max(1.8, unit * 0.145 * buildScale);
+  const kneeR = Math.max(1.5, unit * 0.112 * buildScale);
+  const ankleR = Math.max(1.2, unit * 0.082 * buildScale);
+
+  // Left & Right Legs (Thigh -> Knee -> Shin)
+  for (const [hx, hy, kx, ky, ax, ay] of [
+    [hipLX, hipY + unit * 0.22, lKneeX, lKneeY, lAnkleX, lAnkleY - unit * 0.06],
+    [hipRX, hipY + unit * 0.22, rKneeX, rKneeY, rAnkleX, rAnkleY - unit * 0.06],
+  ]) {
+    drawTaperedLimb(ctx, hx, hy, kx, ky, thighR, kneeR, sleeveFill, sleeveStroke);
+    drawTaperedLimb(ctx, kx, ky, ax, ay, kneeR, ankleR, sleeveFill, sleeveStroke);
+
+    // Subtle team-accent knee compression band
+    ctx.beginPath();
+    ctx.arc(kx, ky, kneeR * 0.92, 0, Math.PI * 2);
+    ctx.strokeStyle = trimColor;
+    ctx.lineWidth = Math.max(0.9, unit * 0.045);
+    ctx.stroke();
+
+    // White NBA Crew Sock cuff above sneaker
+    const sockTopX = kx + (ax - kx) * 0.72;
+    const sockTopY = ky + (ay - ky) * 0.72;
+    drawTaperedLimb(ctx, sockTopX, sockTopY, ax, ay, ankleR * 1.06, ankleR * 0.98, '#f8fafc');
+  }
+
+  // Chunky Stylized NBA Sneakers (dark outsole + white midsole + team upper)
+  for (const [sx, sy] of [
+    [lAnkleX, lAnkleY],
+    [rAnkleX, rAnkleY],
+  ]) {
+    const shoeX = sx + facing * unit * 0.06;
+    const shoeW = unit * 0.21 * buildScale;
+    const shoeH = unit * 0.095;
+    // Upper
+    ctx.fillStyle = lightJersey ? jerseyFill : '#f8fafc';
+    ctx.beginPath();
+    ctx.ellipse(shoeX, sy - shoeH * 0.25, shoeW, shoeH, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Team trim accent stripe
+    ctx.fillStyle = trimColor;
+    ctx.fillRect(shoeX - shoeW * 0.5, sy - shoeH * 0.45, shoeW, Math.max(1.1, shoeH * 0.42));
+    // Dark rubber outsole
+    ctx.beginPath();
+    ctx.ellipse(shoeX, sy + shoeH * 0.3, shoeW * 1.02, shoeH * 0.55, 0, 0, Math.PI);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+  }
+
+  // 5. Athletic NBA Shorts with Waistband & Side Trim
+  const shortsW = torsoW * 0.96;
+  const shortsH = unit * 0.45;
+  ctx.fillStyle = jerseyFill;
+  ctx.strokeStyle = lightJersey ? 'rgba(15, 23, 42, 0.72)' : 'rgba(11, 14, 19, 0.85)';
+  ctx.lineWidth = 0.95;
+  ctx.beginPath();
+  ctx.roundRect(px - shortsW / 2, hipY - unit * 0.04, shortsW, shortsH, [unit * 0.08, unit * 0.08, unit * 0.14, unit * 0.14]);
+  ctx.fill();
   ctx.stroke();
+
+  // Shorts hem/waist accent trim
+  ctx.fillStyle = trimColor;
+  ctx.fillRect(px - shortsW / 2 + 1.2, hipY - unit * 0.03, shortsW - 2.4, Math.max(1.4, unit * 0.075));
+
+  // 6. V-Taper Athletic Jersey Torso
+  const topW = torsoW;
+  const waistW = torsoW * 0.86;
+  ctx.beginPath();
+  ctx.moveTo(torsoCx - topW / 2, shoulderY + unit * 0.12);
+  ctx.quadraticCurveTo(torsoCx, shoulderY - unit * 0.06, torsoCx + topW / 2, shoulderY + unit * 0.12);
+  ctx.lineTo(px + waistW / 2, hipY + unit * 0.04);
+  ctx.lineTo(px - waistW / 2, hipY + unit * 0.04);
+  ctx.closePath();
+  ctx.fillStyle = jerseyFill;
+  ctx.fill();
+  ctx.strokeStyle = lightJersey ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.42)';
+  ctx.lineWidth = 1.0;
+  ctx.stroke();
+
+  // Subtle torso shading & side trim panels
+  const sideW = Math.max(1.5, unit * 0.1);
+  ctx.fillStyle = trimColor;
+  ctx.fillRect(torsoCx - topW * 0.44, shoulderY + unit * 0.18, sideW, torsoH * 0.72);
+  ctx.fillRect(torsoCx + topW * 0.44 - sideW, shoulderY + unit * 0.18, sideW, torsoH * 0.72);
+
+  // Collar V-neck trim
+  ctx.beginPath();
+  ctx.arc(torsoCx, shoulderY + unit * 0.06, torsoW * 0.22, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.strokeStyle = trimColor;
+  ctx.lineWidth = Math.max(1.2, unit * 0.075);
+  ctx.stroke();
+
+  // 7. Pose-Aware 2-Segment Compression-Sleeve Arms & Gravity-Synced Dribble Anchor!
+  const lShX = torsoCx - topW * 0.48;
+  const rShX = torsoCx + topW * 0.48;
+  const shY = shoulderY + unit * 0.17;
+  const upperArmR = Math.max(1.5, unit * 0.125 * buildScale);
+  const elbowR = Math.max(1.3, unit * 0.102 * buildScale);
+  const wristR = Math.max(1.1, unit * 0.08 * buildScale);
+
+  const drawArm = (sx: number, sy: number, ex: number, ey: number, wx: number, wy: number) => {
+    drawTaperedLimb(ctx, sx, sy, ex, ey, upperArmR, elbowR, sleeveFill, sleeveStroke);
+    drawTaperedLimb(ctx, ex, ey, wx, wy, elbowR, wristR, sleeveFill, sleeveStroke);
+    // Hand / wrist cuff
+    ctx.beginPath();
+    ctx.arc(wx, wy, wristR * 1.15, 0, Math.PI * 2);
+    ctx.fillStyle = gloveFill;
+    ctx.fill();
+  };
+
+  let dribbleAnchor: DribbleAnchor | null = null;
+
+  if (d.isScreening) {
+    // Solid screen stance: forearms locked across chest
+    drawArm(lShX, shY, lShX - unit * 0.12, shY + unit * 0.30, torsoCx + unit * 0.10, shY + unit * 0.38);
+    drawArm(rShX, shY, rShX + unit * 0.12, shY + unit * 0.30, torsoCx - unit * 0.10, shY + unit * 0.38);
+  } else if (isJumping) {
+    // Authentic Jump Shot / Contest follow-through!
+    const shootShX = facing > 0 ? rShX : lShX;
+    const guideShX = facing > 0 ? lShX : rShX;
+    // Shooting arm extended high above head
+    drawArm(
+      shootShX,
+      shY,
+      shootShX + facing * unit * 0.24,
+      headY - unit * 0.08,
+      torsoCx + facing * unit * 0.22,
+      headY - headR - unit * 0.38,
+    );
+    // Guide hand up near forehead
+    drawArm(
+      guideShX,
+      shY,
+      guideShX - facing * unit * 0.24,
+      shoulderY + unit * 0.06,
+      torsoCx - facing * unit * 0.16,
+      headY - headR * 0.35,
+    );
+  } else if (d.hasBall) {
+    // Gravity-Synced, Hand-Locked Dribbling Physics!
+    // Smooth continuous NBA dribble cadence (~1.85 bounces/sec, ZERO phase jumps!)
+    const dribblePhase = (timeSec * 1.85 + (hash % 7) * 0.13) % 1;
+    const u = 2 * dribblePhase - 1; // -1..+1
+    const rawBounce = Math.max(0, 1 - u * u); // True parabolic gravity curve!
+    // Natural palm cushion dwell at apex before pushing cleanly to floor
+    const bounce01 = Math.pow(rawBounce, 0.78);
+
+    const dribShX = facing > 0 ? rShX : lShX;
+    const guardShX = facing > 0 ? lShX : rShX;
+
+    // Off-arm protecting the ball cleanly
+    drawArm(
+      guardShX,
+      shY,
+      guardShX - facing * unit * 0.26,
+      shY + unit * 0.28,
+      guardShX - facing * unit * 0.44,
+      shY + unit * 0.40,
+    );
+
+    // Dribbling arm pumps smoothly in exact sync with bounce01!
+    const dribElbowX = dribShX + facing * unit * 0.30;
+    const dribElbowY = shY + unit * (0.24 + (1 - bounce01) * 0.12);
+    const dribHandX = dribShX + facing * (unit * 0.46 + torsoW * 0.18);
+    const dribHandY = hipY + unit * (0.18 - bounce01 * 0.26);
+
+    drawArm(dribShX, shY, dribElbowX, dribElbowY, dribHandX, dribHandY);
+
+    dribbleAnchor = {
+      handX: dribHandX,
+      handY: dribHandY,
+      floorY: py + 1.4,
+      bounce01,
+      scale: floor.scale,
+    };
+  } else if (!isOffense) {
+    // Active NBA Defensive Slide Stance: wide active hands contesting lanes
+    const wave = Math.sin(timeSec * 4.2 + hash) * unit * 0.08;
+    drawArm(lShX, shY, lShX - unit * 0.32, shY + unit * 0.16, lShX - unit * 0.56, shY + unit * 0.02 + wave);
+    drawArm(rShX, shY, rShX + unit * 0.32, shY + unit * 0.16, rShX + unit * 0.56, shY + unit * 0.02 - wave);
+  } else {
+    // Off-ball smooth athletic running / ready arms
+    const armSwing = strideSin * unit * 0.22;
+    drawArm(lShX, shY, lShX - unit * 0.18 - armSwing * 0.4, shY + unit * 0.32, lShX - unit * 0.24 - armSwing, shY + unit * 0.56);
+    drawArm(rShX, shY, rShX + unit * 0.18 + armSwing * 0.4, shY + unit * 0.32, rShX + unit * 0.24 + armSwing, shY + unit * 0.56);
+  }
 
   // 8. Crisp Jersey Number on Torso
-  const numColor = isLightColor(jerseyFill) ? '#0b0e13' : '#ffffff';
+  const numColor = lightJersey ? '#0b0e13' : '#ffffff';
   ctx.fillStyle = numColor;
-  ctx.font = `800 ${Math.max(7.5, Math.round(unit * 0.56))}px "Barlow Condensed", sans-serif`;
+  ctx.font = `800 ${Math.max(7.5, Math.round(unit * 0.54))}px "Barlow Condensed", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(d.jersey), px, shoulderY + torsoH * 0.52);
+  ctx.fillText(String(d.jersey), torsoCx, shoulderY + torsoH * 0.54);
 
-  // 9. Head + Hair Cap + Subtle Headband on Select Stars
-  const headR = unit * 0.31;
+  // 9. Broadcast Stil 1 Head: Real NBA ESPN Headshot (ZERO random skin tones!)
+  ctx.save();
+  // Clean dark circular portrait backdrop
   ctx.beginPath();
-  ctx.arc(px, headY, headR, 0, Math.PI * 2);
-  ctx.fillStyle = skin;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(11, 14, 19, 0.65)';
-  ctx.lineWidth = 0.85;
-  ctx.stroke();
-
-  // Hair cap
-  ctx.beginPath();
-  ctx.arc(px, headY - headR * 0.1, headR * 0.96, Math.PI * 1.05, Math.PI * 1.95);
-  ctx.fillStyle = hair;
+  ctx.arc(headX, headY, headR, 0, Math.PI * 2);
+  ctx.fillStyle = '#0f172a';
   ctx.fill();
 
-  // Occasional headband for visual personality (~22% of players)
-  if (hash % 5 === 0) {
-    ctx.fillStyle = trimColor;
-    ctx.fillRect(px - headR * 0.92, headY - headR * 0.42, headR * 1.84, Math.max(1.5, headR * 0.3));
+  if (headshotImg && headshotImg.naturalWidth > 0 && headshotImg.naturalHeight > 0) {
+    // Clip to circle & draw upper-center face crop cleanly
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(headX, headY, Math.max(2, headR - 0.8), 0, Math.PI * 2);
+    ctx.clip();
+
+    const iw = headshotImg.naturalWidth;
+    const ih = headshotImg.naturalHeight;
+    const sx = iw * 0.17;
+    const sy = ih * 0.01;
+    const sw = iw * 0.66;
+    const sh = ih * 0.86;
+    ctx.drawImage(headshotImg, sx, sy, sw, sh, headX - headR, headY - headR * 0.94, headR * 2, headR * 2.04);
+    ctx.restore();
+  } else {
+    // Sleek dark silhouette/number portrait fallback for drafted rookies / offline
+    const grad = ctx.createRadialGradient(headX - headR * 0.25, headY - headR * 0.25, headR * 0.1, headX, headY, headR);
+    grad.addColorStop(0, '#334155');
+    grad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = `800 ${Math.max(6.5, Math.round(headR * 0.95))}px "Barlow Condensed", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(d.jersey), headX, headY + 0.5);
   }
 
+  // Crisp Broadcast Head Rim Ring (orange glow if Hot Hand, white/trim otherwise)
+  ctx.beginPath();
+  ctx.arc(headX, headY, headR, 0, Math.PI * 2);
+  ctx.strokeStyle = d.hotCold === 'hot' ? '#f97316' : lightJersey ? '#0f172a' : 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = d.hotCold === 'hot' ? 1.7 : 1.25;
+  ctx.stroke();
+  ctx.restore();
+
   // 10. Clean Broadcast Name Pill + Live Fatigue Mini-Bar if Energy < 65%
-  const labelY = py + 7.5;
+  const labelY = py + 7.8;
   const labelText = d.hotCold === 'hot' ? `🔥${d.shortName}` : d.shortName;
-  ctx.font = `600 ${Math.max(7.2, Math.round(unit * 0.56))}px "Inter", sans-serif`;
+  ctx.font = `600 ${Math.max(7.2, Math.round(baseUnit * 0.56))}px "Inter", sans-serif`;
   const textW = ctx.measureText(labelText).width;
   const pillW = textW + 6;
   const pillH = 10.5;
 
-  ctx.fillStyle = 'rgba(9, 12, 18, 0.8)';
+  ctx.fillStyle = 'rgba(9, 12, 18, 0.82)';
   ctx.beginPath();
   ctx.roundRect(px - pillW / 2, labelY - pillH / 2, pillW, pillH, 3.5);
   ctx.fill();
@@ -1100,6 +1323,8 @@ function drawStylizedPlayer25D(
     ctx.fillStyle = d.energy < 45 ? '#ef4444' : '#facc15';
     ctx.fillRect(barX, barY, barW * Math.max(0.08, d.energy / 100), 2.4);
   }
+
+  return dribbleAnchor;
 }
 
 export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(function CourtCanvas(
@@ -1110,6 +1335,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
   const dynamicCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastFrameRef = useRef<CourtFrame | null>(null);
   const shotTrailPtsRef = useRef<Array<{ x: number; y: number }>>([]);
+  const headshotCacheRef = useRef<Map<string, HTMLImageElement | 'loading' | 'failed'>>(new Map());
   const showTrailsRef = useRef(showTrails);
   const cameraModeRef = useRef<CourtCameraMode>(cameraMode);
   const heightsRef = useRef<Record<string, number>>(playerHeights ?? {});
@@ -1120,6 +1346,31 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
   cameraModeRef.current = cameraMode;
   heightsRef.current = playerHeights ?? {};
   momentumRef.current = momentum;
+
+  const getCachedHeadshot = (playerId: string): HTMLImageElement | null => {
+    const cache = headshotCacheRef.current;
+    const existing = cache.get(playerId);
+    if (existing) {
+      return typeof existing === 'object' ? existing : null;
+    }
+    const url = getPlayerHeadshotUrl(playerId);
+    if (!url) {
+      cache.set(playerId, 'failed');
+      return null;
+    }
+    cache.set(playerId, 'loading');
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      cache.set(playerId, img);
+      if (lastFrameRef.current) drawDynamic(lastFrameRef.current);
+    };
+    img.onerror = () => {
+      cache.set(playerId, 'failed');
+    };
+    img.src = url;
+    return null;
+  };
 
   const drawDynamic = (frame: CourtFrame) => {
     const canvas = dynamicCanvasRef.current;
@@ -1258,6 +1509,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
 
     // Detect if a shooter or blocker is mid-jump right now
     const ballInAir = frame.ball.inFlight && frame.ball.isShot;
+    let activeDribble: DribbleAnchor | null = null;
 
     for (const d of sortedDots) {
       const fill = d.teamSide === 'home' ? homeTeam.primaryColor : awayFill;
@@ -1265,6 +1517,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
 
       if (mode === 'tv25d') {
         const isOff = d.teamSide === frame.offenseSide;
+        const attackDir: 1 | -1 = isOff ? (d.teamSide === 'home' ? 1 : -1) : frame.ball.x >= d.x ? 1 : -1;
         const nearBallRelease =
           ballInAir &&
           frame.ball.trail.length > 0 &&
@@ -1273,8 +1526,24 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
         const nearBlock =
           Boolean(frame.blockBurst) &&
           Math.hypot(d.x - frame.blockBurst!.x, d.y - frame.blockBurst!.y) < 4.5;
-        const hIn = heightsRef.current[d.playerId] ?? (d.pos === 'C' ? 84 : d.pos === 'PF' ? 81 : d.pos === 'SF' ? 79 : d.pos === 'SG' ? 77 : 75);
-        drawStylizedPlayer25D(ctx, d, proj, fill, trim, isOff, hIn, timeSec, nearBallRelease || nearBlock);
+        const hIn =
+          heightsRef.current[d.playerId] ?? (d.pos === 'C' ? 84 : d.pos === 'PF' ? 81 : d.pos === 'SF' ? 79 : d.pos === 'SG' ? 77 : 75);
+        const anchor = drawStylizedPlayer25D(
+          ctx,
+          d,
+          proj,
+          fill,
+          trim,
+          isOff,
+          attackDir,
+          hIn,
+          timeSec,
+          nearBallRelease || nearBlock,
+          getCachedHeadshot(d.playerId),
+        );
+        if (anchor && d.playerId === frame.ball.holderId) {
+          activeDribble = anchor;
+        }
       } else {
         // Classic 2D Tactical Token Rendering
         const p = proj.project(d.x, d.y);
@@ -1377,20 +1646,37 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       if (frame.ball.isShot) {
         // Elevate shot ball to authentic NBA arc height up to the 10ft rim
         zFt = 5.5 + Math.min(18, frame.ball.z) * 0.72;
-      } else if (frame.ball.holderId) {
-        // Live rhythmic dribbling bounce beside the ball-handler's hand!
-        zFt = 0.7 + Math.abs(Math.sin(timeSec * 14)) * 3.1;
+      } else if (activeDribble && !frame.ball.inFlight) {
+        zFt = activeDribble.bounce01 * 3.4;
       } else {
         zFt = 4.2 + frame.ball.z * 0.45;
       }
     }
-    const airBall = proj.project(frame.ball.x, frame.ball.y, mode === 'tv25d' ? zFt : 0);
-    const drawY = mode === 'tv25d' ? airBall.y : floorBall.y - zFt * 0.58;
-    const drawX = airBall.x + (mode === 'tv25d' && frame.ball.holderId ? 5.5 * floorBall.scale : 0);
+
     const ballR =
       Math.max(4.4, dotR * 0.5) *
       floorBall.scale *
       (mode === 'tv25d' ? 1 + Math.min(16, zFt) * 0.015 : 1 + Math.min(18, zFt) * 0.028);
+
+    const isHandDribbling = mode === 'tv25d' && !frame.ball.inFlight && activeDribble !== null;
+    const airBall = proj.project(frame.ball.x, frame.ball.y, mode === 'tv25d' ? zFt : 0);
+
+    let drawX: number;
+    let drawY: number;
+    let shadowY: number;
+
+    if (isHandDribbling && activeDribble) {
+      // Hand-locked, gravity-synced dribble: ball physically leaves palm, bounces on floor, returns cleanly!
+      drawX = activeDribble.handX;
+      const floorContactY = activeDribble.floorY - ballR * 0.86;
+      const palmContactY = activeDribble.handY + ballR * 0.68;
+      drawY = floorContactY + (palmContactY - floorContactY) * activeDribble.bounce01;
+      shadowY = activeDribble.floorY;
+    } else {
+      drawX = airBall.x;
+      drawY = mode === 'tv25d' ? airBall.y : floorBall.y - zFt * 0.58;
+      shadowY = floorBall.y + (mode === 'tv25d' ? 1.5 : zFt * 0.44 + 2.8);
+    }
 
     // True 1:1 Tapered Shot Trail (glued directly to actual rendered basketball coordinates!)
     if (frame.ball.isShot && frame.ball.inFlight) {
@@ -1420,29 +1706,36 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       shotTrailPtsRef.current.length = 0;
     }
 
-    // 8. Dynamic Ground Shadow & 3D Spherical Basketball
-    const shadowScale = Math.max(0.45, 1 - zFt * 0.026);
+    // 8. Dynamic Ground Shadow & 3D Spherical Basketball (with subtle floor-bounce squash!)
+    const shadowScale = isHandDribbling && activeDribble
+      ? 0.62 + (1 - activeDribble.bounce01) * 0.42
+      : Math.max(0.45, 1 - zFt * 0.026);
     ctx.beginPath();
     ctx.ellipse(
       drawX,
-      floorBall.y + (mode === 'tv25d' ? 1.5 : zFt * 0.44 + 2.8),
+      shadowY,
       ballR * 0.88 * shadowScale,
       ballR * 0.36 * shadowScale,
       0,
       0,
       Math.PI * 2,
     );
-    ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.14, 0.38 - zFt * 0.012)})`;
+    ctx.fillStyle = `rgba(0, 0, 0, ${isHandDribbling && activeDribble ? (0.20 + (1 - activeDribble.bounce01) * 0.24).toFixed(3) : Math.max(0.14, 0.38 - zFt * 0.012)})`;
     ctx.fill();
 
+    // Subtle realistic bounce squash right as ball strikes the hardwood
+    const impactSquash = isHandDribbling && activeDribble && activeDribble.bounce01 < 0.1 ? (0.1 - activeDribble.bounce01) * 1.4 : 0;
+    const rx = ballR * (1 + impactSquash * 0.55);
+    const ry = ballR * (1 - impactSquash * 0.45);
+
     // 3D Spherical Basketball
-    const ballGrad = ctx.createRadialGradient(drawX - ballR * 0.32, drawY - ballR * 0.32, ballR * 0.1, drawX, drawY, ballR);
+    const ballGrad = ctx.createRadialGradient(drawX - rx * 0.32, drawY - ry * 0.32, ballR * 0.1, drawX, drawY, Math.max(rx, ry));
     ballGrad.addColorStop(0, '#ff9f43');
     ballGrad.addColorStop(0.55, '#f97316');
     ballGrad.addColorStop(1, '#9a3412');
 
     ctx.beginPath();
-    ctx.arc(drawX, drawY, ballR, 0, Math.PI * 2);
+    ctx.ellipse(drawX, drawY, rx, ry, 0, 0, Math.PI * 2);
     ctx.fillStyle = ballGrad;
     ctx.fill();
     ctx.lineWidth = 1.05;
@@ -1450,10 +1743,10 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(drawX - ballR, drawY);
-    ctx.lineTo(drawX + ballR, drawY);
-    ctx.moveTo(drawX, drawY - ballR);
-    ctx.lineTo(drawX, drawY + ballR);
+    ctx.moveTo(drawX - rx, drawY);
+    ctx.lineTo(drawX + rx, drawY);
+    ctx.moveTo(drawX, drawY - ry);
+    ctx.lineTo(drawX, drawY + ry);
     ctx.strokeStyle = 'rgba(20, 12, 6, 0.72)';
     ctx.lineWidth = 0.8;
     ctx.stroke();
