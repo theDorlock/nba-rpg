@@ -1109,6 +1109,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dynamicCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastFrameRef = useRef<CourtFrame | null>(null);
+  const shotTrailPtsRef = useRef<Array<{ x: number; y: number }>>([]);
   const showTrailsRef = useRef(showTrails);
   const cameraModeRef = useRef<CourtCameraMode>(cameraMode);
   const heightsRef = useRef<Record<string, number>>(playerHeights ?? {});
@@ -1369,25 +1370,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       }
     }
 
-    // 7. Shot Arc Trail (Rises cleanly in 3D space in 2.5D mode!)
-    if (frame.ball.trail.length > 1 && frame.ball.isShot) {
-      ctx.beginPath();
-      const len = frame.ball.trail.length;
-      for (let i = 0; i < len; i++) {
-        const pt = frame.ball.trail[i];
-        const frac = i / Math.max(1, len - 1);
-        const arcZ = mode === 'tv25d' ? 6.5 + Math.sin(frac * Math.PI) * 8.5 : 0;
-        const p = proj.project(pt.x, pt.y, arcZ);
-        if (i === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      }
-      ctx.strokeStyle = 'rgba(255, 145, 36, 0.76)';
-      ctx.lineWidth = 2.3;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-
-    // 8. 3D Shaded Broadcast Basketball (with live dribble bounce when held in 2.5D!)
+    // 7. Compute 3D Shaded Broadcast Basketball Position FIRST so shot trail tracks it 1:1!
     const floorBall = proj.project(frame.ball.x, frame.ball.y, 0);
     let zFt = Math.max(0, frame.ball.z);
     if (mode === 'tv25d') {
@@ -1409,7 +1392,35 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       floorBall.scale *
       (mode === 'tv25d' ? 1 + Math.min(16, zFt) * 0.015 : 1 + Math.min(18, zFt) * 0.028);
 
-    // Dynamic ground shadow
+    // True 1:1 Tapered Shot Trail (glued directly to actual rendered basketball coordinates!)
+    if (frame.ball.isShot && frame.ball.inFlight) {
+      const pts = shotTrailPtsRef.current;
+      const last = pts[pts.length - 1];
+      // Reset if a brand new shot started or jumped across court
+      if (frame.ball.trail.length <= 1 || (last && Math.hypot(drawX - last.x, drawY - last.y) > 90)) {
+        pts.length = 0;
+      }
+      if (!last || Math.hypot(drawX - last.x, drawY - last.y) >= 1.5) {
+        pts.push({ x: drawX, y: drawY });
+        if (pts.length > 26) pts.shift();
+      }
+      if (pts.length > 1) {
+        ctx.lineCap = 'round';
+        for (let i = 1; i < pts.length; i++) {
+          const frac = i / (pts.length - 1);
+          ctx.beginPath();
+          ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+          ctx.lineTo(pts[i].x, pts[i].y);
+          ctx.strokeStyle = `rgba(255, 160, 48, ${(frac * frac * 0.82).toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.9, frac * 3.1 * floorBall.scale);
+          ctx.stroke();
+        }
+      }
+    } else if (shotTrailPtsRef.current.length > 0) {
+      shotTrailPtsRef.current.length = 0;
+    }
+
+    // 8. Dynamic Ground Shadow & 3D Spherical Basketball
     const shadowScale = Math.max(0.45, 1 - zFt * 0.026);
     ctx.beginPath();
     ctx.ellipse(
@@ -1540,6 +1551,7 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
     let loadedLogo: HTMLImageElement | null = null;
 
     const redraw = () => {
+      shotTrailPtsRef.current.length = 0;
       if (staticCanvasRef.current) drawStaticCourt(staticCanvasRef.current, homeTeam, cameraMode, loadedLogo);
       if (lastFrameRef.current) drawDynamic(lastFrameRef.current);
     };
