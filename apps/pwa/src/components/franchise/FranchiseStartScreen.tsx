@@ -6,7 +6,9 @@ import {
   type NbaDatabase,
 } from '@nba-rpg/sim-core';
 import { Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
+import arenaHeroUrl from '../../assets/arena-hero.jpg';
 import { parseFranchiseJson } from '../../storage/franchiseDb';
+import { ovrTierClass, TeamCrest } from '../TeamCrest';
 
 interface FranchiseStartScreenProps {
   db: NbaDatabase;
@@ -96,22 +98,26 @@ export function FranchiseStartScreen({
 
   return (
     <main className="lobby-scroll">
-      <header className="brand-header">
-        <div className="brand-title-wrap">
-          <div className="brand-ball" aria-hidden="true">
-            🏀
+      <header className="arena-hero-banner" style={{ backgroundImage: `url(${arenaHeroUrl})` }}>
+        <div className="arena-hero-scrim">
+          <div className="arena-hero-top">
+            <span className="season-tag">{db.meta.season} NBA • FM EDITION</span>
+            <button
+              type="button"
+              className="cta-secondary"
+              style={{ width: 'auto', padding: '7px 12px', fontSize: 12 }}
+              onClick={onOpenQuickExhibition}
+            >
+              <Zap size={14} />
+              Hızlı 2D Dostluk Maçı
+            </button>
           </div>
-          <div>
-            <h1 className="brand-title">NBA-RPG • FM EDITION</h1>
-            <p className="brand-sub">Faz 2 • 82 Maçlık Yaşayan MyCoach &amp; MyGM Sandbox Kariyeri</p>
+          <div className="arena-hero-body">
+            <h1 className="arena-hero-title">NBA-RPG • MYCOACH &amp; MYGM</h1>
+            <p className="arena-hero-sub">
+              30 Gerçek NBA Kulübü • Canlı 2D Taktik Tahtası • 32 NBA Seti • CBA Maaş Tavanı, Draft &amp; Free Agency
+            </p>
           </div>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="cta-secondary" style={{ padding: '7px 11px', fontSize: 12 }} onClick={onOpenQuickExhibition}>
-            <Zap size={14} />
-            Hızlı Dostluk Maçı
-          </button>
-          <span className="season-tag">{db.meta.season} NBA</span>
         </div>
       </header>
 
@@ -150,9 +156,7 @@ export function FranchiseStartScreen({
             {saves.map((s) => (
               <div key={s.id} className="fr-save-card" style={{ borderLeftColor: s.primaryColor }}>
                 <div className="fr-save-top">
-                  <span className="fr-team-pill" style={{ background: s.primaryColor }}>
-                    {s.userTeamAbbrev}
-                  </span>
+                  <TeamCrest abbrev={s.userTeamAbbrev} primaryColor={s.primaryColor} size="md" />
                   <div className="fr-save-meta">
                     <strong>{s.name}</strong>
                     <span>
@@ -235,10 +239,13 @@ export function FranchiseStartScreen({
                     onClick={() => setSelectedTeamId(c.team.id)}
                   >
                     <div className="fr-team-tile-head">
-                      <span className="fr-team-pill sm" style={{ background: c.team.primaryColor }}>
-                        {c.team.abbrev}
-                      </span>
-                      <span className="ovr-badge">{c.top5Ovr}</span>
+                      <TeamCrest
+                        abbrev={c.team.abbrev}
+                        primaryColor={c.team.primaryColor}
+                        secondaryColor={c.team.secondaryColor}
+                        size="sm"
+                      />
+                      <span className={ovrTierClass(c.top5Ovr)}>{c.top5Ovr}</span>
                     </div>
                     <div className="fr-team-tile-name">{c.team.name}</div>
                     <div className="fr-team-tile-sub">
@@ -262,11 +269,14 @@ export function FranchiseStartScreen({
               }
             >
               <div className="fr-preview-header">
-                <span className="fr-team-pill lg" style={{ background: selectedInfo.team.primaryColor }}>
-                  {selectedInfo.team.abbrev}
-                </span>
+                <TeamCrest
+                  abbrev={selectedInfo.team.abbrev}
+                  primaryColor={selectedInfo.team.primaryColor}
+                  secondaryColor={selectedInfo.team.secondaryColor}
+                  size="lg"
+                />
                 <div>
-                  <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 22 }}>
+                  <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 23, letterSpacing: '0.02em' }}>
                     {selectedInfo.team.fullName}
                   </h3>
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -310,7 +320,7 @@ export function FranchiseStartScreen({
                       <span className="lobby-p-name">#{p.jersey} {p.name}</span>
                       <span className="lobby-p-sub">Yaş {p.age} • ${p.salaryM}M ({p.contractExp})</span>
                     </div>
-                    <span className="ovr-badge">{p.ovr}</span>
+                    <span className={ovrTierClass(p.ovr)}>{p.ovr}</span>
                   </div>
                 ))}
               </div>

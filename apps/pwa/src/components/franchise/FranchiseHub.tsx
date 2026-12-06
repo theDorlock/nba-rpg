@@ -30,6 +30,7 @@ import { FranchiseRosterTab } from './FranchiseRosterTab';
 import { FranchiseScheduleTab } from './FranchiseScheduleTab';
 import { FranchiseStandingsTab } from './FranchiseStandingsTab';
 import { FranchiseTradeTab } from './FranchiseTradeTab';
+import { TeamCrest } from '../TeamCrest';
 
 type HubTab = 'dashboard' | 'roster' | 'schedule' | 'standings' | 'trade' | 'offseason';
 
@@ -131,9 +132,12 @@ export function FranchiseHub(props: FranchiseHubProps) {
           <button type="button" className="fr-icon-btn" title="Kariyer Menüsüne Dön" onClick={props.onExitToStart}>
             <ArrowLeft size={16} />
           </button>
-          <span className="fr-team-pill" style={{ background: userTeam.primaryColor }}>
-            {userTeam.abbrev}
-          </span>
+          <TeamCrest
+            abbrev={userTeam.abbrev}
+            primaryColor={userTeam.primaryColor}
+            secondaryColor={userTeam.secondaryColor}
+            size="md"
+          />
           <div className="fr-top-title">
             <strong>{userTeam.fullName}</strong>
             <span>

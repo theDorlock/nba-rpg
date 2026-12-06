@@ -3314,3 +3314,232 @@ input:focus-visible {
   }
 }
 
+/* ============================================================================
+   GÖRSEL LEVEL-UP — ARENA HERO, TEAM CREST, OVR TIERS, RADAR SCOUT & TALE-OF-THE-TAPE
+   ============================================================================ */
+
+/* Widescreen Broadcast Arena Hero Banner */
+.arena-hero-banner {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(249, 115, 22, 0.34);
+  background-size: cover;
+  background-position: center 42%;
+  min-height: 172px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.arena-hero-scrim {
+  min-height: 172px;
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 22px;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 12, 18, 0.52) 0%,
+    rgba(9, 12, 18, 0.62) 48%,
+    rgba(9, 12, 18, 0.94) 100%
+  );
+}
+
+.arena-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.arena-hero-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arena-hero-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 4.4vw, 38px);
+  font-weight: 800;
+  letter-spacing: 0.045em;
+  line-height: 1;
+  color: #ffffff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.72);
+}
+
+.arena-hero-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: #cbd5e1;
+  max-width: 680px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+}
+
+/* Team Crest SVG Hover Polish */
+.team-crest {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.42));
+}
+
+/* Color-Tiered OVR Badges (Diamond/Gold 90+, Orange 85+, Sky 80+, Emerald 75+, Slate <75) */
+.ovr-badge.ovr-elite {
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.28), rgba(245, 158, 11, 0.16));
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.58);
+}
+
+.ovr-badge.ovr-star {
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.24), rgba(234, 88, 12, 0.14));
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, 0.52);
+}
+
+.ovr-badge.ovr-starter {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.ovr-badge.ovr-rot {
+  background: rgba(34, 197, 94, 0.15);
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.38);
+}
+
+.ovr-badge.ovr-bench {
+  background: rgba(148, 163, 184, 0.13);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+/* Pro Player Scouting Modal (Jersey + 6-Axis Radar + Micro Bars) */
+.scout-pro-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.scout-pro-id {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.scout-pro-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scout-jersey-svg {
+  flex-shrink: 0;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+}
+
+.scout-radar-svg {
+  flex-shrink: 0;
+}
+
+.scout-bar-row {
+  display: grid;
+  grid-template-columns: minmax(86px, 1fr) 68px 26px;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.scout-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scout-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+
+.scout-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.scout-bar-num {
+  text-align: right;
+  font-size: 12px;
+}
+
+/* ESPN Broadcast Tale-of-the-Tape Comparison Bars */
+.fr-tape-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(11, 14, 19, 0.75);
+  border: 1px solid rgba(52, 67, 92, 0.45);
+}
+
+.fr-tape-row {
+  display: grid;
+  grid-template-columns: 28px 1fr 78px 1fr 28px;
+  align-items: center;
+  gap: 8px;
+}
+
+.fr-tape-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.fr-tape-val.lead {
+  color: #ffffff;
+}
+
+.fr-tape-lbl {
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.fr-tape-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+  display: flex;
+}
+
+.fr-tape-bar.left {
+  justify-content: flex-end;
+}
+
+.fr-tape-bar.right {
+  justify-content: flex-start;
+}
+
+.fr-tape-bar > div {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+

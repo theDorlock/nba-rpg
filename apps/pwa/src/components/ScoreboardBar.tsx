@@ -1,5 +1,6 @@
 import type { BroadcastMode, CoachMatchSnapshot } from '@nba-rpg/sim-core';
 import { BarChart3, Pause, PenTool, Play } from 'lucide-react';
+import { TeamCrest } from './TeamCrest';
 
 interface ScoreboardBarProps {
   snapshot: CoachMatchSnapshot;
@@ -39,7 +40,12 @@ export function ScoreboardBar({
     <header className="scoreboard">
       <div className="sb-teams">
         <div className={`sb-team ${snapshot.offenseSide === 'home' ? 'has-ball' : ''}`}>
-          <span className="sb-swatch" style={{ background: snapshot.homeTeam.primaryColor }} />
+          <TeamCrest
+            abbrev={snapshot.homeTeam.abbrev}
+            primaryColor={snapshot.homeTeam.primaryColor}
+            secondaryColor={snapshot.homeTeam.secondaryColor}
+            size="xs"
+          />
           <span className={`sb-abbrev ${snapshot.userSide === 'home' ? 'user-team' : ''}`}>
             {snapshot.homeTeam.abbrev}
           </span>
@@ -61,7 +67,12 @@ export function ScoreboardBar({
           <span className={`sb-abbrev ${snapshot.userSide === 'away' ? 'user-team' : ''}`}>
             {snapshot.awayTeam.abbrev}
           </span>
-          <span className="sb-swatch" style={{ background: snapshot.awayTeam.primaryColor }} />
+          <TeamCrest
+            abbrev={snapshot.awayTeam.abbrev}
+            primaryColor={snapshot.awayTeam.primaryColor}
+            secondaryColor={snapshot.awayTeam.secondaryColor}
+            size="xs"
+          />
         </div>
       </div>
 

@@ -83,44 +83,104 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
   const sy = (ftY: number) => offsetY + ftY * pxPerFt;
   const sLen = (ft: number) => ft * pxPerFt;
 
-  // Arena apron
-  ctx.fillStyle = '#121822';
+  // Dark stadium floor surround + subtle overhead vignette
+  const stadiumGrad = ctx.createRadialGradient(w / 2, h / 2, courtPxH * 0.2, w / 2, h / 2, Math.max(w, h) * 0.72);
+  stadiumGrad.addColorStop(0, '#182132');
+  stadiumGrad.addColorStop(1, '#090c12');
+  ctx.fillStyle = stadiumGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Maple hardwood floor planks
-  const plankCount = 16;
-  const plankH = courtPxH / plankCount;
-  for (let i = 0; i < plankCount; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#d8a66e' : '#cf9a60';
-    ctx.fillRect(offsetX, offsetY + i * plankH, courtPxW, plankH + 0.5);
+  const [hr, hg, hb] = hexToRgb(homeTeam.primaryColor);
+  const [sr, sg, sb] = hexToRgb(homeTeam.secondaryColor || '#facc15');
+
+  // Home-team colored NBA court apron border (authentic arena perimeter!)
+  const apronPadX = Math.max(8, pxPerFt * 2.1);
+  const apronPadY = Math.max(7, pxPerFt * 1.9);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.86)`;
+  ctx.beginPath();
+  ctx.roundRect(offsetX - apronPadX, offsetY - apronPadY, courtPxW + apronPadX * 2, courtPxH + apronPadY * 2, 5);
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle darker apron bevel & bench markers along bottom sideline
+  ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, 0.35)`;
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(offsetX - apronPadX + 1, offsetY - apronPadY + 1, courtPxW + apronPadX * 2 - 2, courtPxH + apronPadY * 2 - 2);
+
+  // Staggered Maple Hardwood Parquet Floor Planks (authentic NBA wood tones!)
+  const plankRows = 22;
+  const plankH = courtPxH / plankRows;
+  const mapleTones = ['#d9aa71', '#cf9c61', '#deb37c', '#c89457', '#d4a369'];
+  for (let row = 0; row < plankRows; row++) {
+    const y0 = offsetY + row * plankH;
+    const cols = 7;
+    const colW = courtPxW / cols;
+    const stagger = (row % 2) * (colW * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const bx0 = Math.max(offsetX, offsetX + col * colW + stagger);
+      const bx1 = Math.min(offsetX + courtPxW, offsetX + (col + 1) * colW + stagger);
+      if (bx1 <= bx0) continue;
+      const toneIdx = (row * 3 + col * 5 + 21) % mapleTones.length;
+      ctx.fillStyle = mapleTones[toneIdx];
+      ctx.fillRect(bx0, y0, bx1 - bx0 + 0.5, plankH + 0.5);
+    }
+    // Hairline horizontal plank seam
+    ctx.fillStyle = 'rgba(78, 45, 16, 0.14)';
+    ctx.fillRect(offsetX, y0, courtPxW, 0.6);
   }
 
-  const sheen = ctx.createRadialGradient(w / 2, h / 2, courtPxH * 0.1, w / 2, h / 2, courtPxW * 0.65);
-  sheen.addColorStop(0, 'rgba(255, 248, 232, 0.1)');
-  sheen.addColorStop(1, 'rgba(20, 12, 6, 0.15)');
-  ctx.fillStyle = sheen;
+  // Polished broadcast arena overhead spotlight pools & subtle specular glare
+  const centerSpot = ctx.createRadialGradient(w / 2, h / 2, courtPxH * 0.06, w / 2, h / 2, courtPxW * 0.62);
+  centerSpot.addColorStop(0, 'rgba(255, 250, 236, 0.16)');
+  centerSpot.addColorStop(0.55, 'rgba(255, 245, 224, 0.04)');
+  centerSpot.addColorStop(1, 'rgba(15, 9, 4, 0.22)');
+  ctx.fillStyle = centerSpot;
   ctx.fillRect(offsetX, offsetY, courtPxW, courtPxH);
 
-  // Home team painted keys & center logo circle
-  const [hr, hg, hb] = hexToRgb(homeTeam.primaryColor);
-  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.52)`;
+  // Subtle diagonal gloss sheen across hardwood
+  const diagSheen = ctx.createLinearGradient(offsetX, offsetY, offsetX + courtPxW, offsetY + courtPxH);
+  diagSheen.addColorStop(0, 'rgba(255, 255, 255, 0.07)');
+  diagSheen.addColorStop(0.38, 'rgba(255, 255, 255, 0)');
+  diagSheen.addColorStop(0.65, 'rgba(255, 255, 255, 0.05)');
+  diagSheen.addColorStop(1, 'rgba(0, 0, 0, 0.08)');
+  ctx.fillStyle = diagSheen;
+  ctx.fillRect(offsetX, offsetY, courtPxW, courtPxH);
+
+  // Home team painted keys with rich broadcast finish
+  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.62)`;
   ctx.fillRect(sx(0), sy(17), sLen(19), sLen(16));
   ctx.fillRect(sx(COURT_W - 19), sy(17), sLen(19), sLen(16));
 
+  // Secondary accent inner lane border stripes
+  ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.24)`;
+  ctx.fillRect(sx(0), sy(17), sLen(19), Math.max(1.8, sLen(0.65)));
+  ctx.fillRect(sx(0), sy(33) - Math.max(1.8, sLen(0.65)), sLen(19), Math.max(1.8, sLen(0.65)));
+  ctx.fillRect(sx(COURT_W - 19), sy(17), sLen(19), Math.max(1.8, sLen(0.65)));
+  ctx.fillRect(sx(COURT_W - 19), sy(33) - Math.max(1.8, sLen(0.65)), sLen(19), Math.max(1.8, sLen(0.65)));
+
+  // Dual-Color Broadcast Center-Court Crest Emblem
   ctx.beginPath();
-  ctx.arc(sx(47), sy(25), sLen(6), 0, Math.PI * 2);
-  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.42)`;
+  ctx.arc(sx(47), sy(25), sLen(6.6), 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.24)`;
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-  ctx.font = `800 ${Math.max(11, Math.round(sLen(6.8)))}px "Barlow Condensed", sans-serif`;
+  ctx.beginPath();
+  ctx.arc(sx(47), sy(25), sLen(5.9), 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.56)`;
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.font = `800 ${Math.max(12, Math.round(sLen(6.6)))}px "Barlow Condensed", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(homeTeam.abbrev, sx(47), sy(25) + 0.5);
 
   // Flush 1:1 NBA court markings
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-  ctx.lineWidth = Math.max(1.2, pxPerFt * 0.22);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.lineWidth = Math.max(1.25, pxPerFt * 0.22);
 
   ctx.strokeRect(offsetX, offsetY, courtPxW, courtPxH);
   ctx.beginPath();
@@ -128,13 +188,37 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
   ctx.lineTo(sx(47), offsetY + courtPxH);
   ctx.stroke();
 
+  // Center circles (outer 6ft + inner 2ft tip circle)
   ctx.beginPath();
   ctx.arc(sx(47), sy(25), sLen(6), 0, Math.PI * 2);
   ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(sx(47), sy(25), sLen(2), 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
 
+  // Painted keys + authentic NBA lane hash blocks
   ctx.strokeRect(sx(0), sy(17), sLen(19), sLen(16));
   ctx.strokeRect(sx(COURT_W - 19), sy(17), sLen(19), sLen(16));
+  const laneTicks = [7, 8, 11, 14];
+  for (const ft of laneTicks) {
+    const tickLen = sLen(0.9);
+    ctx.beginPath();
+    // Left key top & bottom
+    ctx.moveTo(sx(ft), sy(17));
+    ctx.lineTo(sx(ft), sy(17) - tickLen);
+    ctx.moveTo(sx(ft), sy(33));
+    ctx.lineTo(sx(ft), sy(33) + tickLen);
+    // Right key top & bottom
+    ctx.moveTo(sx(COURT_W - ft), sy(17));
+    ctx.lineTo(sx(COURT_W - ft), sy(17) - tickLen);
+    ctx.moveTo(sx(COURT_W - ft), sy(33));
+    ctx.lineTo(sx(COURT_W - ft), sy(33) + tickLen);
+    ctx.stroke();
+  }
 
+  // Free throw solid outer & dashed inner semicircles
   ctx.beginPath();
   ctx.arc(sx(19), sy(25), sLen(6), -Math.PI / 2, Math.PI / 2);
   ctx.stroke();
@@ -142,11 +226,34 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
   ctx.arc(sx(COURT_W - 19), sy(25), sLen(6), Math.PI / 2, (Math.PI * 3) / 2);
   ctx.stroke();
 
+  ctx.save();
+  ctx.setLineDash([Math.max(3, sLen(0.8)), Math.max(2.5, sLen(0.7))]);
+  ctx.beginPath();
+  ctx.arc(sx(19), sy(25), sLen(6), Math.PI / 2, (Math.PI * 3) / 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(sx(COURT_W - 19), sy(25), sLen(6), -Math.PI / 2, Math.PI / 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Restricted area arcs
   ctx.beginPath();
   ctx.arc(sx(LEFT_HOOP.x), sy(LEFT_HOOP.y), sLen(4), -Math.PI / 2, Math.PI / 2);
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(sx(RIGHT_HOOP.x), sy(RIGHT_HOOP.y), sLen(4), Math.PI / 2, (Math.PI * 3) / 2);
+  ctx.stroke();
+
+  // Coaching box hash marks along sidelines
+  ctx.beginPath();
+  ctx.moveTo(sx(28), offsetY);
+  ctx.lineTo(sx(28), offsetY + sLen(1.8));
+  ctx.moveTo(sx(COURT_W - 28), offsetY);
+  ctx.lineTo(sx(COURT_W - 28), offsetY + sLen(1.8));
+  ctx.moveTo(sx(28), offsetY + courtPxH);
+  ctx.lineTo(sx(28), offsetY + courtPxH - sLen(1.8));
+  ctx.moveTo(sx(COURT_W - 28), offsetY + courtPxH);
+  ctx.lineTo(sx(COURT_W - 28), offsetY + courtPxH - sLen(1.8));
   ctx.stroke();
 
   // Exact tangent NBA 3-point lines
@@ -169,9 +276,9 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
   drawThreePoint(true);
   drawThreePoint(false);
 
-  // Backboards & Orange Rims
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = Math.max(2, pxPerFt * 0.36);
+  // Backboards, Support Stanchions & Orange Rims with White Net Highlight
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.96)';
+  ctx.lineWidth = Math.max(2.2, pxPerFt * 0.36);
   ctx.beginPath();
   ctx.moveTo(sx(4), sy(22));
   ctx.lineTo(sx(4), sy(28));
@@ -179,14 +286,16 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
   ctx.lineTo(sx(COURT_W - 4), sy(28));
   ctx.stroke();
 
-  ctx.strokeStyle = '#f97316';
-  ctx.lineWidth = Math.max(1.8, pxPerFt * 0.3);
-  ctx.beginPath();
-  ctx.arc(sx(LEFT_HOOP.x), sy(LEFT_HOOP.y), sLen(1.15), 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(sx(RIGHT_HOOP.x), sy(RIGHT_HOOP.y), sLen(1.15), 0, Math.PI * 2);
-  ctx.stroke();
+  // Rim net subtle fill + bright orange rim
+  for (const hp of [LEFT_HOOP, RIGHT_HOOP]) {
+    ctx.beginPath();
+    ctx.arc(sx(hp.x), sy(hp.y), sLen(1.15), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.fill();
+    ctx.strokeStyle = '#f97316';
+    ctx.lineWidth = Math.max(1.9, pxPerFt * 0.3);
+    ctx.stroke();
+  }
 }
 
 /** Draws a fading basketball playbook wavy dribble line (〰〰) or smooth solid cut line (───➤) */
@@ -434,38 +543,50 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       ctx.stroke();
     }
 
-    // 7. Draw all 10 Player Dots (crisp FM broadcast styling!)
-    const dotR = Math.max(7.2, Math.min(11.5, pxPerFt * 1.55));
+    // 7. Draw all 10 Player Dots (crisp broadcast 3D tokens with ball spotlight & fatigue arc!)
+    const dotR = Math.max(7.2, Math.min(11.8, pxPerFt * 1.56));
     for (const d of frame.dots) {
       const px = sx(d.x);
       const py = sy(d.y);
 
+      // Subtle arena floor spotlight halo under active ball-handler
+      if (d.hasBall) {
+        const spot = ctx.createRadialGradient(px, py, dotR * 0.4, px, py, dotR * 2.5);
+        spot.addColorStop(0, 'rgba(255, 245, 210, 0.34)');
+        spot.addColorStop(1, 'rgba(255, 245, 210, 0)');
+        ctx.fillStyle = spot;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Grounded drop shadow
       ctx.beginPath();
-      ctx.ellipse(px, py + dotR * 0.74, dotR * 0.85, dotR * 0.34, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      ctx.ellipse(px, py + dotR * 0.78, dotR * 0.9, dotR * 0.36, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
       ctx.fill();
 
       // Double-Team Trap Indicator (red dashed alert ring)
       if (d.isDoubleTeamed) {
         ctx.beginPath();
         ctx.setLineDash([3, 3]);
-        ctx.arc(px, py, dotR + 4.2, 0, Math.PI * 2);
+        ctx.arc(px, py, dotR + 4.4, 0, Math.PI * 2);
         ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 1.9;
         ctx.stroke();
         ctx.setLineDash([]);
       } else if (d.hotCold === 'hot') {
-        // Hot Hand subtle orange glow ring 🔥
+        // Hot Hand orange flame ring 🔥
         ctx.beginPath();
-        ctx.arc(px, py, dotR + 3.0, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.9)';
-        ctx.lineWidth = 1.7;
+        ctx.arc(px, py, dotR + 3.2, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
+        ctx.lineWidth = 1.9;
         ctx.stroke();
       } else if (d.hasBall) {
         ctx.beginPath();
-        ctx.arc(px, py, dotR + 2.4, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
-        ctx.lineWidth = 1.5;
+        ctx.arc(px, py, dotR + 2.6, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.lineWidth = 1.6;
         ctx.stroke();
       }
 
@@ -476,9 +597,35 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       ctx.arc(px, py, dotR, 0, Math.PI * 2);
       ctx.fillStyle = fill;
       ctx.fill();
+
+      // Subtle 3D token gloss highlight
+      const tokGloss = ctx.createRadialGradient(
+        px - dotR * 0.32,
+        py - dotR * 0.36,
+        dotR * 0.08,
+        px,
+        py,
+        dotR,
+      );
+      tokGloss.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+      tokGloss.addColorStop(0.55, 'rgba(255, 255, 255, 0.03)');
+      tokGloss.addColorStop(1, 'rgba(0, 0, 0, 0.25)');
+      ctx.fillStyle = tokGloss;
+      ctx.fill();
+
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = stroke;
       ctx.stroke();
+
+      // Live Fatigue Arc Warning when energy < 65% (spot tired players right on the court!)
+      if (d.energy < 65) {
+        const ratio = Math.max(0.08, Math.min(1, d.energy / 100));
+        ctx.beginPath();
+        ctx.arc(px, py, dotR + 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+        ctx.strokeStyle = d.energy < 45 ? '#ef4444' : '#facc15';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
 
       // Jersey number
       const numColor = isLightColor(fill) ? '#0b0e13' : '#ffffff';
@@ -489,16 +636,16 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       ctx.fillText(String(d.jersey), px, py + 0.5);
 
       // Clean surname pill
-      const labelY = py + dotR + 6.0;
+      const labelY = py + dotR + 6.2;
       const labelText = d.hotCold === 'hot' ? `🔥${d.shortName}` : d.shortName;
       ctx.font = `600 ${Math.max(7.2, Math.round(dotR * 0.78))}px "Inter", sans-serif`;
       const textW = ctx.measureText(labelText).width;
-      const pillW = textW + 5;
-      const pillH = 10.5;
+      const pillW = textW + 6;
+      const pillH = 10.8;
 
-      ctx.fillStyle = 'rgba(11, 14, 19, 0.72)';
+      ctx.fillStyle = 'rgba(9, 12, 18, 0.78)';
       ctx.beginPath();
-      ctx.roundRect(px - pillW / 2, labelY - pillH / 2, pillW, pillH, 3);
+      ctx.roundRect(px - pillW / 2, labelY - pillH / 2, pillW, pillH, 3.5);
       ctx.fill();
 
       ctx.fillStyle = d.hotCold === 'hot' ? '#fdba74' : '#f1f5f9';
@@ -507,23 +654,29 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
       ctx.fillText(labelText, px, labelY + 0.5);
     }
 
-    // 8. Bright Orange Basketball with parabolic height & black seams
+    // 8. 3D Shaded Broadcast Basketball with dynamic flight shadow & seams
     const bx = sx(frame.ball.x);
     const by = sy(frame.ball.y);
     const zLift = Math.max(0, frame.ball.z);
-    const ballR = Math.max(4.4, dotR * 0.52) * (1 + Math.min(18, zLift) * 0.028);
+    const ballR = Math.max(4.5, dotR * 0.53) * (1 + Math.min(18, zLift) * 0.028);
 
     ctx.beginPath();
-    ctx.ellipse(bx, by + zLift * 0.42 + 2.5, ballR * 0.82, ballR * 0.35, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    const shadowScale = Math.max(0.55, 1 - zLift * 0.025);
+    ctx.ellipse(bx, by + zLift * 0.44 + 2.8, ballR * 0.86 * shadowScale, ballR * 0.36 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.16, 0.38 - zLift * 0.012)})`;
     ctx.fill();
 
     const drawY = by - zLift * 0.58;
+    const ballGrad = ctx.createRadialGradient(bx - ballR * 0.32, drawY - ballR * 0.32, ballR * 0.1, bx, drawY, ballR);
+    ballGrad.addColorStop(0, '#ff9a3c');
+    ballGrad.addColorStop(0.55, '#f97316');
+    ballGrad.addColorStop(1, '#9a3412');
+
     ctx.beginPath();
     ctx.arc(bx, drawY, ballR, 0, Math.PI * 2);
-    ctx.fillStyle = '#ff6a00';
+    ctx.fillStyle = ballGrad;
     ctx.fill();
-    ctx.lineWidth = 1.15;
+    ctx.lineWidth = 1.1;
     ctx.strokeStyle = '#1b120c';
     ctx.stroke();
 

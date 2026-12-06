@@ -15,6 +15,7 @@ import {
   type ScheduledGame,
 } from '@nba-rpg/sim-core';
 import { Calendar, FastForward, Mail, Play, Trophy, Zap } from 'lucide-react';
+import { TeamCrest } from '../TeamCrest';
 
 interface FranchiseDashboardTabProps {
   state: FranchiseState;
@@ -144,13 +145,16 @@ export function FranchiseDashboardTab({
               }
             >
               <div className="fr-matchup-side">
-                <span className="fr-team-pill lg" style={{ background: userTeam.primaryColor }}>
-                  {userTeam.abbrev}
-                </span>
+                <TeamCrest
+                  abbrev={userTeam.abbrev}
+                  primaryColor={userTeam.primaryColor}
+                  secondaryColor={userTeam.secondaryColor}
+                  size="lg"
+                />
                 <div>
                   <div className="fr-matchup-name">{userTeam.fullName}</div>
                   <div className="fr-matchup-sub">
-                    {userStanding.wins}G – {userStanding.losses}M (#{myRank} {userTeam.conference === 'East' ? 'Doğu' : 'Batı'}) • İlk 5: {avgHealthyTop5(userRoster)} OVR
+                    {userStanding.wins}G – {userStanding.losses}M (#{myRank} {userTeam.conference === 'East' ? 'Doğu' : 'Batı'})
                   </div>
                 </div>
               </div>
@@ -159,14 +163,57 @@ export function FranchiseDashboardTab({
                 <div style={{ textAlign: 'right' }}>
                   <div className="fr-matchup-name">{oppTeam.fullName}</div>
                   <div className="fr-matchup-sub">
-                    {state.standings[oppTeam.id]?.wins ?? 0}G – {state.standings[oppTeam.id]?.losses ?? 0}M • İlk 5: {avgHealthyTop5(oppRoster)} OVR
+                    {state.standings[oppTeam.id]?.wins ?? 0}G – {state.standings[oppTeam.id]?.losses ?? 0}M
                   </div>
                 </div>
-                <span className="fr-team-pill lg" style={{ background: oppTeam.primaryColor }}>
-                  {oppTeam.abbrev}
-                </span>
+                <TeamCrest
+                  abbrev={oppTeam.abbrev}
+                  primaryColor={oppTeam.primaryColor}
+                  secondaryColor={oppTeam.secondaryColor}
+                  size="lg"
+                />
               </div>
             </div>
+
+            {/* ESPN Broadcast Tale-of-the-Tape Comparison Bars */}
+            {(() => {
+              const calcOff = (r: FranchisePlayer[]) => {
+                const h = r.filter((p) => !p.injury).slice(0, 5);
+                return Math.round(
+                  h.reduce((s, p) => s + (p.stats.topThree + p.stats.midRange + p.stats.layup + p.stats.offensiveIQ) / 4, 0) /
+                    Math.max(1, h.length),
+                );
+              };
+              const calcDef = (r: FranchisePlayer[]) => {
+                const h = r.filter((p) => !p.injury).slice(0, 5);
+                return Math.round(
+                  h.reduce((s, p) => s + (p.stats.perimeterDefense + p.stats.interiorDefense + p.stats.defensiveIQ + p.stats.rebounding) / 4, 0) /
+                    Math.max(1, h.length),
+                );
+              };
+              const rows = [
+                { label: 'İLK 5 OVR', left: avgHealthyTop5(userRoster), right: avgHealthyTop5(oppRoster) },
+                { label: 'HÜCUM', left: calcOff(userRoster), right: calcOff(oppRoster) },
+                { label: 'SAVUNMA', left: calcDef(userRoster), right: calcDef(oppRoster) },
+              ];
+              return (
+                <div className="fr-tape-grid">
+                  {rows.map((row) => (
+                    <div key={row.label} className="fr-tape-row">
+                      <span className={`mono fr-tape-val ${row.left >= row.right ? 'lead' : ''}`}>{row.left}</span>
+                      <div className="fr-tape-bar left">
+                        <div style={{ width: `${row.left}%`, background: userTeam.primaryColor }} />
+                      </div>
+                      <span className="fr-tape-lbl">{row.label}</span>
+                      <div className="fr-tape-bar right">
+                        <div style={{ width: `${row.right}%`, background: oppTeam.primaryColor }} />
+                      </div>
+                      <span className={`mono fr-tape-val ${row.right >= row.left ? 'lead' : ''}`}>{row.right}</span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             {/* Opponent top threat & injury mini-brief */}
             <div className="fr-brief-strip">
