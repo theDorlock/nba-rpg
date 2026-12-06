@@ -10,6 +10,7 @@ import {
   type ProspectRiskTag,
 } from '@nba-rpg/sim-core';
 import { Award, FastForward, Play, Search, Sparkles, UserPlus } from 'lucide-react';
+import { TeamCrest } from '../TeamCrest';
 
 interface FranchiseOffseasonTabProps {
   state: FranchiseState;
@@ -276,9 +277,7 @@ export function FranchiseOffseasonTab({
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span className="fr-team-pill" style={{ background: offer.primaryColor }}>
-                      {offer.teamAbbrev}
-                    </span>
+                    <TeamCrest abbrev={offer.teamAbbrev} primaryColor={offer.primaryColor} size="md" />
                     <div>
                       <strong style={{ fontSize: 14 }}>{offer.teamName}</strong>
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -337,9 +336,12 @@ export function FranchiseOffseasonTab({
           {aw && (
             <>
               <div className="fr-champ-banner" style={{ borderColor: champ?.primaryColor ?? 'var(--accent-gold)' }}>
-                <span className="fr-team-pill lg" style={{ background: champ?.primaryColor ?? '#f97316' }}>
-                  {champ?.abbrev ?? aw.championTeamId}
-                </span>
+                <TeamCrest
+                  abbrev={champ?.abbrev ?? aw.championTeamId}
+                  primaryColor={champ?.primaryColor ?? '#f97316'}
+                  secondaryColor={champ?.secondaryColor}
+                  size="xl"
+                />
                 <div>
                   <div style={{ fontSize: 11, color: 'var(--accent-gold)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
                     🏆 NBA Şampiyonu

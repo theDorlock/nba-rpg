@@ -9,6 +9,7 @@ import {
   type Team,
   type TrailSample,
 } from '@nba-rpg/sim-core';
+import { getTeamLogoUrls } from './TeamCrest';
 
 export interface CourtCanvasHandle {
   renderFrame: (frame: CourtFrame) => void;
@@ -64,7 +65,7 @@ function getFullCourtMetrics(viewW: number, viewH: number) {
   return { pxPerFt, courtPxW, courtPxH, offsetX, offsetY };
 }
 
-function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
+function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team, centerLogoImg?: HTMLImageElement | null) {
   const rect = canvas.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return;
 
@@ -161,22 +162,30 @@ function drawStaticFullCourt(canvas: HTMLCanvasElement, homeTeam: Team) {
   ctx.fillRect(sx(COURT_W - 19), sy(17), sLen(19), Math.max(1.8, sLen(0.65)));
   ctx.fillRect(sx(COURT_W - 19), sy(33) - Math.max(1.8, sLen(0.65)), sLen(19), Math.max(1.8, sLen(0.65)));
 
-  // Dual-Color Broadcast Center-Court Crest Emblem
-  ctx.beginPath();
-  ctx.arc(sx(47), sy(25), sLen(6.6), 0, Math.PI * 2);
-  ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.24)`;
-  ctx.fill();
+  // Center-Court Official NBA Logo (painted cleanly onto hardwood) or Monogram fallback
+  if (centerLogoImg && centerLogoImg.complete && centerLogoImg.naturalWidth > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.82;
+    const logoSize = sLen(14.5);
+    ctx.drawImage(centerLogoImg, sx(47) - logoSize / 2, sy(25) - logoSize / 2, logoSize, logoSize);
+    ctx.restore();
+  } else {
+    ctx.beginPath();
+    ctx.arc(sx(47), sy(25), sLen(6.6), 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${sr}, ${sg}, ${sb}, 0.24)`;
+    ctx.fill();
 
-  ctx.beginPath();
-  ctx.arc(sx(47), sy(25), sLen(5.9), 0, Math.PI * 2);
-  ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.56)`;
-  ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sx(47), sy(25), sLen(5.9), 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, 0.56)`;
+    ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-  ctx.font = `800 ${Math.max(12, Math.round(sLen(6.6)))}px "Barlow Condensed", sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(homeTeam.abbrev, sx(47), sy(25) + 0.5);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.font = `800 ${Math.max(12, Math.round(sLen(6.6)))}px "Barlow Condensed", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(homeTeam.abbrev, sx(47), sy(25) + 0.5);
+  }
 
   // Flush 1:1 NBA court markings
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
@@ -728,14 +737,36 @@ export const CourtCanvas = forwardRef<CourtCanvasHandle, CourtCanvasProps>(funct
   }));
 
   useEffect(() => {
+    let cancelled = false;
+    let loadedLogo: HTMLImageElement | null = null;
+
     const redraw = () => {
-      if (staticCanvasRef.current) drawStaticFullCourt(staticCanvasRef.current, homeTeam);
+      if (staticCanvasRef.current) drawStaticFullCourt(staticCanvasRef.current, homeTeam, loadedLogo);
       if (lastFrameRef.current) drawDynamic(lastFrameRef.current);
     };
+
     redraw();
+
+    const urls = getTeamLogoUrls(homeTeam.abbrev);
+    const tryLoad = (idx: number) => {
+      if (cancelled || idx >= urls.length) return;
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        loadedLogo = img;
+        redraw();
+      };
+      img.onerror = () => tryLoad(idx + 1);
+      img.src = urls[idx];
+    };
+    tryLoad(0);
+
     const ro = new ResizeObserver(redraw);
     if (staticCanvasRef.current) ro.observe(staticCanvasRef.current);
-    return () => ro.disconnect();
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
   }, [homeTeam, awayTeam]);
 
   return (

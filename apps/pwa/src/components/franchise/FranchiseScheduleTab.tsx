@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { FranchiseState, PlayoffRound, ScheduledGame } from '@nba-rpg/sim-core';
 import { Play, Zap } from 'lucide-react';
+import { TeamCrest } from '../TeamCrest';
 
 interface FranchiseScheduleTabProps {
   state: FranchiseState;
@@ -112,9 +113,12 @@ export function FranchiseScheduleTab({
                     </div>
 
                     <div className="fr-sched-match">
-                      <span className="fr-team-pill sm" style={{ background: opp?.primaryColor ?? '#334155' }}>
-                        {opp?.abbrev ?? oppId}
-                      </span>
+                      <TeamCrest
+                        abbrev={opp?.abbrev ?? oppId}
+                        primaryColor={opp?.primaryColor ?? '#334155'}
+                        secondaryColor={opp?.secondaryColor}
+                        size="sm"
+                      />
                       <div>
                         <strong>
                           {isHome ? 'vs' : '@'} {opp?.fullName ?? oppId}
